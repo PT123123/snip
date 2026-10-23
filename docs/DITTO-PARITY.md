@@ -26,7 +26,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:2229](src/main.rs#L2229) `grab_image` |
+| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:2278](src/main.rs#L2278) `grab_image` |
 | 记录复制的文件（CF_HDROP） | `store_files` | 捕获 | [src/store.rs:319](src/store.rs#L319) `add_files` |
 | Ignore Duplicates（重复项上移而非新增） | `keep_duplicates` | 捕获 | `src/store.rs` `add()` 的去重分支，受 `Policy::keep_duplicates` 控制 |
 | Ignore Consecutive Duplicates | `keep_back_to_back_duplicates` | 捕获 | 同上，`Policy::keep_back_to_back` |
@@ -34,17 +34,17 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:2922](src/main.rs#L2922) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:1948](src/main.rs#L1948) `set_capture_paused`，托盘菜单项在 `run_ctl` 附近切换 |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:2984](src/main.rs#L2984) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:1986](src/main.rs#L1986) `set_capture_paused`，托盘菜单项在 `run_ctl` 附近切换 |
 | 每条目显示来源程序 | `source` 字段 + `show_meta` | 显示与搜索 | 实测抓到 `source: "chatgpt"` |
-| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:1523](src/main.rs#L1523) `run_on_copy` |
+| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:1560](src/main.rs#L1560) `run_on_copy` |
 
 ### 显示与搜索（对应 Ditto 的主窗口）
 
 | Ditto 功能 | snip 开关 | 标签页 | 备注 |
 |---|---|---|---|
-| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:1222](src/main.rs#L1222) `Matcher::build`，[src/main.rs:1306](src/main.rs#L1306) `render` 过滤列表 |
-| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:1477](src/main.rs#L1477) |
+| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:1259](src/main.rs#L1259) `Matcher::build`，[src/main.rs:1343](src/main.rs#L1343) `render` 过滤列表 |
+| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:1514](src/main.rs#L1514) |
 | 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动 |
 | 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | |
 | 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | |
@@ -58,7 +58,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Load Clipboard Only（不模拟 Ctrl+V） | `copy_only` | 粘贴 | |
 | SendKeys 逐字符打字出去 | `type_paste` | 粘贴 | 绕过禁用粘贴的窗口 |
 | 粘贴后补发回车 | `send_enter` | 粘贴 | Ditto 的 Quick Paste 送 Enter |
-| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:1444](src/main.rs#L1444) |
+| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:1481](src/main.rs#L1481) |
 | Multi Paste（多条按顺序贴完） | `paste_sequence` + `sequence_separator` | 粘贴 | Ctrl+单击加入，Enter 一次贴完 |
 | Send keys delay | `paste_delay_ms`（默认 60ms） | 粘贴 | |
 | Move To Top On Paste | `move_to_top_on_paste` | 粘贴 | |
@@ -69,7 +69,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 |
 |---|---|---|
-| Sticky / Never Auto Delete | 置顶（右键「置顶」） | 无独立开关 |
+| Sticky / Never Auto Delete | 置顶（右键「置顶」）：豁免过期/上限，并在列表里排到最前 | 无独立开关 |
 | Edit Clip 内容 | `edit_clips`（另有 F2） | 条目 |
 | 分类 / Quick Access Groups | `tags_enabled`（右键设置标签） | 条目 |
 | New Clip（手写一条片段） | `new_clip`（另有 Ctrl+N、托盘项） | 条目 |
@@ -110,7 +110,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 ## 实测记录（Ditto 轮，2026-10-23）
 
-> 下面是 Ditto 那一轮交付时的快照；CopyQ 轮之后 `cargo test` 现在是 **63 passed / 0 failed**（见 [COPYQ-PARITY.md](docs/COPYQ-PARITY.md) 的实测门）。
+> 下面是 Ditto 那一轮交付时的快照；CopyQ 轮之后 `cargo test` 现在是 **63 passed / 0 failed**（见 [COPYQ-PARITY.md](COPYQ-PARITY.md) 的实测门）。
 
 - `cargo test`：**48 passed / 0 failed**（`config` / `store` / `paste` / `transform` / `win32` / 主模块）。
 - `cargo check --all-targets`：零 warning、零 error，之前两条 dead-code 已靠删掉未用 API 解决。
@@ -124,11 +124,107 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
     （`is_file: true` 计数不动），而外部程序的文本复制照常记录 —— 老行为没被误伤。
   - 进程 4s 后存活，工作集约 37MB（debug 版，release 不在本轮），WER 无 snip 崩溃事件。
 
+## 交互修补轮（2026-10-23）
+
+不改功能，只修界面行为。四项都在这轮之后 `cargo test` = 63 passed / `cargo check --all-targets` 零 warning 的门里。
+
+- **失焦收起**：`main.rs` 的 `spawn_focus_watchdog` 改成两段——
+  先等自己真的拿到前台（40ms 一探），再开始盯失焦。之前是一上来就盯失焦，
+  窗口刚 show、前台还没换手，第一拍就读成「别人是前台」，于是表现为「一启动就消失」。
+  要的是「点别的窗口才收起」。
+- **hover**：列表行、标签、筛选 chips、标签 chips、菜单行都有 `has-hover` 变色 + 指针光标；
+  行底色还叠了当前选中色与序列色（`main.rs` 的列表行）。
+- **动效**：以上底色/边框统一 `animate` 90~120ms + `easing: ease-out`。
+  Slint 的 `animate` 不写 easing 就是线性，线性在 120ms 这一档肉眼是「卡」而不是「慢」。
+- **右键菜单**：
+  - 菜单从鼠标位置弹出：`ClipList` 在 `pointer-event` 里用 `self.absolute-position + self.mouse-x/y`
+    算出指针相对主窗体的坐标，随下标一起报给 `item-context-menu`；`ContextMenu` 的 `x`/`y` 是运行时求值的
+    绑定（Slint 1.18 在 `show()` 里读它们），所以能跟着光标走，不再钉死在 `8px/40px`。
+    之前注释写的「PopupWindow 的坐标只能是字面量」在这个版本已经不成立，改掉了。
+    落点用 `Math.max/Math.min` 夹在主窗体内（右/下边缘不够时往回挪），二级菜单沿同一锚点往下偏移被点那行的 `y`。
+  - 宽度不再写死 168px——`PopupWindow` 不设 width 会按内容首选尺寸收缩，几个字的菜单不再撑成空条
+    （`ContextMenu` 组件）。二级菜单（特殊粘贴、移入其他标签）留固定 196px，因为它们的标签长短不齐，收缩会让每行右边参差。
+  - `close-policy` 从 `no-auto-close` 换成 `close-on-click-outside`：这是「关不掉」的根因。
+    旧的取值是为了「先执行再关」，但代价是点别处、甚至收起整个面板再打开，菜单还赖在屏幕上。
+    菜单项本来就在自己的 `picked` 里显式 `close()`，执行顺序没变。
+  - 面板收起时 `hide()` 先调 Slint 侧的
+    `close-menus()` 再 hide——`backend-winit` 没实现 `create_child_window_adapter`（只在 i-slint-core 里有默认的
+    `None`），菜单是画在主窗体里的子窗口；`close_all_popups()` 只在窗口销毁时调用，光靠热键收起面板会把开着的菜单
+    留在 `active_popups` 里，下次打开面板它又冒出来。
+    Esc 也改成逐层退出（移入其他标签 → 特殊粘贴 → 主菜单 → 才收窗口）。
+  - 新增「复制」行：走 `copy-to-clipboard(int)` 回调，把那条内容直接占住剪贴板、不模拟 Ctrl+V
+    （文本/图片/文件三种通道都按 `write_clipboard` 走）。
+    等于 Ditto 的 Load Clipboard Only，但不用改全局设置。
+
+一个坑记下来：`public function close-menus()` 在 Rust 侧生成的方法是 `invoke_close_menus()`，
+不是 `close_menus()`——Slint 的 `public function` 只出 invoker（见 i-slint-compiler 的
+`generator/accessor_names.rs`：Property→get/set，Callback→invoke/on，Function→invoke）。
+
+### 真跑门（`tools/live_smoke.ps1`，2026-10-23）
+
+临时 `APPDATA` 起一个新实例，走信箱 CLI 的 show/hide，逐步枚举该进程的顶层窗口可见性，
+不点 UI、不看像素。一轮跑完 `GATE=PASS`：
+
+```
+idle        :: 面板 False
+show+2s     :: 面板 True
+show+4s/8s  :: 面板 True   ← 打开后不会自己消失（看门狗没误伤）
+hide+3s     :: 面板 False  ← hide() 里新加的 invoke_close_menus 这条路跑通、进程还活着
+reshow+2s   :: 面板 True
+RESULT pid=68464 alive=True staysOpen=True closedByHide=True reopens=True history=True wer=0
+```
+
+这份证据的边界要说清楚：CLI 的 `show` 不会把面板抬到前台（`FG=pid57764` 一直是别人），
+所以它证明的是「不会一打开就没」，**没证明**「点别的窗口会收起」——后者要真的前台交接，只能你手按热键验。
+脚本里踩到的两个坑也钉在注释里了：`Diff` 是 PowerShell 内置 `Compare-Object` 的别名、别名优先于同名函数；
+窗口枚举的回调必须写在 C# 侧，PowerShell 脚本块当委托跨 P/Invoke 拿回来的 title/class 全空。
+另外这轮清掉了 4 个由中途报错泄漏的测试实例（`Stop-Process` 前脚本就抛了）——泄漏的实例会偷走信箱，
+下一轮的门全变假红，所以脚本现在把回收放进 `finally`。
+
 ## 待本机人工确认
 
 界面效果机器验不了（不用脚本点桌面 UI）：7 个标签页的实际排版与滚动、右键菜单里 15 项特殊粘贴、
 Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这些需要你打开看一眼。
 
+本轮新增的、只能你眼睛验的三条：右键菜单宽度是否贴着最长标签、点菜单外面/收起面板再打开时菜单是否真的走了、
+右键「复制」后去别处 Ctrl+V 贴出来的是不是那条内容。
+
+2026-10-24 这一轮的三条，同样只能眼睛验：
+- 右键菜单是否落在指针处（以前恒在面板左上角 8,40）；贴右/下边缘时是否往回挪而不是出面板。
+- 特殊粘贴 / 移入其他标签两个二级菜单是否出现在被点那一行上，而不是又跳回左上角。
+- 右键「置顶」后那条是否立刻升到列表第一行（`render` 的稳定排序，单测 `pinned_entries_sort_to_the_top` 钉住了顺序与 id 对应关系）。
+- 新图标（2026-10-24 重画）在任务栏/托盘/Alt-Tab 里是否还认得出是剪贴板，暗色底上边缘是否看得清。
+
+## 图标：外廓就是剪贴板本身
+
+`tools/make_icon.py` 重画了一版：形状是主因，配色是被形状逼着改的。
+
+- 旧版「橙色圆角底板 + 里面一个深棕圆角剪贴板」两层同形，等于白占一圈面积；现在**剪贴板主体撑满画布**，
+  圆角直接抠成 alpha，外面不再填任何一层，橙色从「底板」交给「主体」自己承担。
+- 主体因此不能再是深棕黑（58,42,38）——那正是旧版内层的颜色，它一旦变成外缘，在暗色任务栏上就跟背景糊在一起。
+  现在主体是暖橙渐变（255,158,62 → 236,96,18），紧贴内缘再描一道浅琥珀高光（255,208,147），
+  **深色只允许留在图形内部**（夹子描边、纸上墨线），不参与外轮廓。
+- 纸页从圆角改成直角 + 右上折角，跟主体的圆角外廓拉开形状差，消掉「两层同形」；夹子从「探出主体上沿」
+  改成「压在主体上沿内侧」（主体已经贴边，再探出去就被 alpha 裁掉了）。
+
+外缘亮度是量出来的，不是看着说的：沿四条中轴线找第一个不透明像素——
+- 直接渲染 `draw_icon(px)`：16px 上 (252,177,99) / 下 (212,104,40) / 左右 (255,127,33)·(255,128,33)；
+  24px 上 (255,171,89) / 下 (214,87,19) / 左右 (255,154,72)；64px 与 256px 四边全在 (255,208,147) 以上。
+  全场最暗的外缘像素是 **24px 下缘 (214,87,19)，亮度 109**——那是主体下沿那条暖深橙厚度带。
+- 从落盘的 `assets/app.ico` 里逐帧读回（Pillow 重采样后）：16/32/64/256 四档边缘最低 (223,121,66)，亮度 139。
+
+两个数都远高于暗色任务栏的 ≈32（3.4 倍 / 4.3 倍台阶），外缘没有任何一处是深色。
+注意旧版的外缘本来也是橙色（那是底板的外沿），深棕在**里面一层**；这轮要防的是「把内层撑成外廓之后，
+深棕变成了外缘」——所以主体直接换成亮橙，而不是给旧深棕描边。
+`.ico` 四档帧与 git 里那份逐帧 md5 全不相同（16/32/64/256 均 changed=True），确认换的是文件不是缓存。
+
 ## 版本
 
-仍是 **0.1.2**：没 bump 版本号，没装机、没发版。要上线时说一声，整条链一次跑完。
+仍是 **0.1.2**：没 bump 版本号，没发版。**已装机**（2026-10-23 23:28）：
+`just deploy` 出包后拷进版本化的部署目录，目标文件与 `target/release/snip.exe`
+sha256 一致（`5926552f…`，9822208 字节），实例 PID 64960 起来后 15s 仍存活、WER 无 snip 崩溃事件。
+要正式发版时说一声，整条链一次跑完。
+
+**这轮之后没再装机**：`target/release/snip.exe` 已是 2026-10-24 00:57 的 `8e431e4e…`（9842176 字节，
+含置顶排序 + 菜单跟随鼠标 + 新图标），而部署目录里的 0.1.2 包仍是上面那个 10-23 的 `5926552f…`。
+你手上跑的还是旧包，要看新图标得先 `just deploy`。

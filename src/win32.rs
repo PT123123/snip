@@ -4,9 +4,11 @@
 //! 记录复制的文件列表、打字式粘贴）。每个函数都必须「拿不到就当没这条」，
 //! 不能因为一次 API 失败让捕获线程或粘贴链路整条断掉。
 
+use std::cell::RefCell;
+
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GlobalFree, HLOCAL, HANDLE, HWND, LocalFree, POINT, RECT,
+    CloseHandle, GlobalFree, HLOCAL, HANDLE, HWND, LPARAM, LocalFree, POINT, RECT,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -22,16 +24,18 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::CF_HDROP;
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_RETURN,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, SetActiveWindow, SetFocus, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_RETURN, MAPVK_VK_TO_VSC,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId,
+    EnumThreadWindows, FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow,
 };
 
 /// 注入事件用的标记，便于在 Event Tracing 里和真实键盘输入区分开。
@@ -127,6 +131,130 @@ pub fn ctrl_down() -> bool {
     // GetAsyncKeyState 的高位表示「此刻按下」；低级钩子可能把它置为 0x0001，
     // 所以只看 0x8000。
     unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16) & 0x8000 != 0 }
+}
+
+/// 把标题为 `title` 的本进程顶层窗口强行带到前台并拿走键盘焦点。
+///
+/// 为什么必须主动抢：winit 的 `set_visible` 只调 `ShowWindow(SW_SHOW)`，而
+/// Windows 的前台锁会拒绝后台进程的激活请求——用户在别的程序里按热键呼出
+/// 面板时，窗口出现了、焦点却还留在原程序。后果是双重的：搜索框打不了字，
+/// 而且「先确认拿到过焦点、再监听失焦」的 watchdog 永远停在第一阶段，
+/// 「失焦自动收起」整个失效（Ditto/CopyQ 都自己写这段，不是白加的）。
+///
+/// 抢法是三步经典组合：
+///   1. `AttachThreadInput` 挂到当前前台线程的输入队列——同一队列才有
+///      激活资格，这是裸 `SetForegroundWindow` 被前台锁拒绝时的主要解法；
+///   2. `SetForegroundWindow` + `SetFocus` + `SetActiveWindow`；
+///   3. 还不行就塞一对 Alt 按下/抬起再试（winit `focus_window()` 的同款
+///      hack：让系统误以为刚发生过用户输入，从而放行激活）。
+///
+/// 必须在主窗口所在线程（Slint 事件循环线程）调用：`SetFocus` 只作用于
+/// 调用线程自己的消息队列。返回是否最终成为前台；失败不致命，watchdog
+/// 有超时兜底。已在前台时直接返回 true，调用方不用先判。
+pub fn activate_own_window(title: &str) -> bool {
+    let Some(hwnd) = own_top_window(title) else {
+        return false;
+    };
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+        let this_thread = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_invalid() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let attached = fg_thread != 0
+            && fg_thread != this_thread
+            && AttachThreadInput(this_thread, fg_thread, true).as_bool();
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        let _ = SetActiveWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(this_thread, fg_thread, false);
+        }
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+        // Alt 键 hack 兜底。dwExtraInfo 带 TAG，事件追踪里能和真按键区分开。
+        let alt_sc = MapVirtualKeyW(VK_MENU.0 as u32, MAPVK_VK_TO_VSC);
+        let mk = |up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_MENU,
+                    wScan: alt_sc as u16,
+                    dwFlags: if up {
+                        KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+                    } else {
+                        KEYEVENTF_EXTENDEDKEY
+                    },
+                    time: 0,
+                    dwExtraInfo: TAG,
+                },
+            },
+        };
+        let events = [mk(false), mk(true)];
+        let _ = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
+        let _ = SetForegroundWindow(hwnd);
+        GetForegroundWindow() == hwnd
+    }
+}
+
+/// 按标题找本进程的顶层窗口句柄。
+///
+/// 标题是唯一锚点（AppWindow 的 `title` 固定为 "snip"，别改成动态文案）。
+/// `FindWindowW` 只保证「Z 序最高的同名窗口」，撞了别的进程的同名窗口时
+/// 校验 pid 会失败，退回枚举本线程的窗口逐个比对。
+fn own_top_window(title: &str) -> Option<HWND> {
+    let mut wide: Vec<u16> = title.encode_utf16().collect();
+    wide.push(0);
+    if let Ok(h) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) } {
+        if window_is_ours(h) {
+            return Some(h);
+        }
+    }
+    ENUM_CTX.with(|ctx| {
+        let mut ctx = ctx.borrow_mut();
+        ctx.0.clear();
+        ctx.0.push_str(title);
+        ctx.1 = None;
+    });
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(enum_probe), LPARAM(0));
+    }
+    ENUM_CTX.with(|ctx| ctx.borrow().1)
+}
+
+thread_local! {
+    /// `EnumThreadWindows` 的回调是裸函数指针，参数只塞得下 LPARAM，所以
+    /// 查找目标（标题）和命中结果都经 thread_local 承接。回调是同步调用、
+    /// 必在设置这些值的同一线程上跑，不存在竞争。
+    static ENUM_CTX: RefCell<(String, Option<HWND>)> = const { RefCell::new((String::new(), None)) };
+}
+
+extern "system" fn enum_probe(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    ENUM_CTX.with(|ctx| {
+        let mut ctx = ctx.borrow_mut();
+        if ctx.1.is_some() {
+            return BOOL(0); // 已命中，停止枚举
+        }
+        if window_is_ours(hwnd) && window_title(hwnd).is_some_and(|t| t == ctx.0) {
+            ctx.1 = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    })
+}
+
+fn window_is_ours(hwnd: HWND) -> bool {
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid == std::process::id()
 }
 
 /// 光标物理坐标。

@@ -7,9 +7,10 @@
 //! 用 SendInput 而不是 keybd_event：前者能过 UIPI 完整性级别校验（以自己的
 //! 权限向别的进程注入按键），在管理员窗口为目标时也能工作。
 //!
-//! 注意这里**没有**「show 后主动抢自己窗口焦点」的逻辑：主窗口接了
-//! 「失焦自动隐藏」，两者互斥——主动 SetForegroundWindow 会让窗口刚显示
-//! 就立刻失焦、瞬间消失。
+//! 注意「呼出时把焦点抢到自己窗口」不在这里做，归 `win32::activate_own_window`，
+//! 由 `show()` 每次显式调用。它和「失焦自动隐藏」不再互斥：watchdog 是
+//! 「先确认拿到过焦点、再监听失焦」的两段式，抢焦点恰好是让第一段能通过
+//! 的前提（0.1.2 之前互斥是因为旧 watchdog 没有第一段）。
 //!
 //! 内容本身（写剪贴板、特殊粘贴变换、多选序列拼接）都由 main.rs 组好再交进来，
 //! 这个模块只管「焦点归还 + 按键投递」，所以每个投递模式都能在单测里构造，
@@ -96,6 +97,22 @@ pub fn foreground_is_ours() -> bool {
         let _ = GetWindowThreadProcessId(fg, Some(&mut pid));
     }
     pid == std::process::id()
+}
+
+/// 「当前前台窗口是否就是 show() 之前那个窗口」。
+///
+/// watchdog 阶段一超时（焦点始终没抢进来，比如前台是提权窗口）才用它豁免：
+/// 焦点还停在呼出前的原程序上说明用户还没点过任何地方，不能收；点去了
+/// 别的程序才算失焦。拿到过焦点的正常路径绝不能用这个豁免——用户点回
+/// 原程序也是失焦，必须收。
+pub fn foreground_is_previous() -> bool {
+    let raw = match PREV_FG.lock() {
+        Ok(slot) => *slot,
+        Err(_) => return false,
+    };
+    let Some(raw) = raw else { return false };
+    let fg = unsafe { GetForegroundWindow() };
+    !fg.is_invalid() && fg.0 as isize == raw
 }
 
 /// 按计划在用户原来的窗口里投递内容。应在 `hide()` 之后调用。

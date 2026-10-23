@@ -5,6 +5,7 @@
 mod config;
 mod cli;
 mod paste;
+mod single;
 mod store;
 mod transform;
 mod win32;
@@ -55,9 +56,9 @@ slint::slint! {
         // （Ditto/CopyQ 都这样）：单击用于浏览和预览，误触不会直接把内容
         // 顶掉用户剪贴板里的东西。
         callback item-activated(int);
-        // 右键菜单：弹出菜单。位置固定（PopupWindow 的位置不能运行时设定），
-        // 所以只传条目下标即可。
-        callback item-context-menu(int);
+        // 右键菜单：除了目标下标，还要带上**指针相对主窗体**的坐标，
+        // PopupWindow 的 x/y 在 show() 时才求值，所以菜单能贴着鼠标出现。
+        callback item-context-menu(int, length, length);
         // 单击（可能按住 Ctrl）：交给 Rust 侧判断是否算「加入粘贴序列」。
         // 之所以只报事件不报修饰键：Slint 1.18 的 TouchArea 不暴露 modifiers。
         callback sequence-click(int);
@@ -91,8 +92,12 @@ slint::slint! {
                     : (row-hover.has-hover
                         ? #3d4049
                         : (item.in-sequence ? #23402c : Palette.alternate-background));
+                // 悬停进/出、键盘上下移动选中都走这个色变，120ms ease-out 滑过去，
+                // 不再是硬切。animate 不写 easing 会退化成线性（发涩），所以钉死。
+                animate background { duration: 120ms; easing: ease-out; }
 
                 row-hover := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
                     // 单击：只选中，不粘贴。
                     // 关键：Slint 的 clicked() 在双击时会**先于**
                     // double-clicked() 触发一次，所以「单击直接粘贴」和
@@ -117,7 +122,11 @@ slint::slint! {
                         if (event.kind == PointerEventKind.down
                             && event.button == PointerEventButton.right) {
                             root.set-current-item(index);
-                            root.item-context-menu(index);
+                            // 菜单位置 = 元素在窗体里的绝对位置 + 指针在元素内的偏移。
+                            // absolute-position 已经把 ScrollView 的 content-y 折算进去了。
+                            root.item-context-menu(index,
+                                self.absolute-position.x + self.mouse-x,
+                                self.absolute-position.y + self.mouse-y);
                             // 吃掉这个事件：否则还会继续冒泡给ScrollView，
                             // 变成「右键同时触发了列表的默认行为」。
                             EventResult.accept
@@ -178,8 +187,10 @@ slint::slint! {
 
         height: 26px;
         background: row-hover.has-hover ? root.hover-color : transparent;
+        animate background { duration: 90ms; easing: ease-out; }
         border-radius: 4px;
         row-hover := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
             clicked => { root.picked(); }
         }
         HorizontalLayout {
@@ -203,9 +214,10 @@ slint::slint! {
     //  2. `close-on-click` 默认 true：点菜单外面会关菜单，正好是我们要的。
     //     但它也会吃掉菜单项自己的点击，所以菜单项必须在 PopupWindow
     //     **内部**处理，不能靠外部关闭。
-    //  3. 坐标 `x`/`y` 必须是**字面量常量**（编译期决定 popup 的位置），
-    //     所以菜单固定贴在列表左侧而不跟随鼠标；`width`/`height` 可以
-    //     运行时绑定，于是按开着的功能项算高度。
+    //  3. 坐标 `x`/`y` 是**运行时求值**的绑定（Slint 1.18 在 show() 里读它们），
+    //     所以菜单能跟随鼠标；主窗体把右键那一刻的窗体坐标灌进 `pos-x`/`pos-y`。
+    //     `area-*` 是主窗体的可用范围：winit 后端不给 popup 单独建窗口适配器，
+    //     菜单是画在主窗体里的子窗口，超出的部分会被裁掉，所以要自己夹回来。
     component ContextMenu inherits PopupWindow {
         // 功能开关：关掉的项整行不出现。
         in property <bool> can-sequence: false;
@@ -218,20 +230,28 @@ slint::slint! {
         in property <bool> can-move-tab: false;
         in property <bool> item-pinned: false;
         in property <bool> item-in-sequence: false;
+        // 弹出点（主窗体坐标）与可放置范围（= 主窗体的宽高）。
+        in property <length> pos-x: 8px;
+        in property <length> pos-y: 40px;
+        in property <length> area-width: 480px;
+        in property <length> area-height: 360px;
 
         callback pin-toggled();
         callback delete-requested();
         callback paste-requested();
+        callback copy-requested();
         callback sequence-toggled();
-        callback special-requested();
+        // 二级菜单要出现在被点的那一行旁边，所以把该行的 y 一并报出去。
+        callback special-requested(length);
         callback edit-requested();
         callback tags-requested();
         callback note-requested();
-        callback move-tab-requested();
+        callback move-tab-requested(length);
         callback save-file-requested();
         callback web-search-requested();
 
-        private property <int> rows: 3
+        // 4 个恒定行：粘贴 / 复制 / 置顶 / 删除。
+        private property <int> rows: 4
             + (root.can-sequence ? 1 : 0)
             + (root.can-special ? 1 : 0)
             + (root.can-edit ? 1 : 0)
@@ -241,13 +261,19 @@ slint::slint! {
             + (root.can-save-file ? 1 : 0)
             + (root.can-web-search ? 1 : 0);
 
-        x: 8px;
-        y: 40px;
-        width: 168px;
-        height: 10px + 26px * root.rows;
-        // 手动关闭：菜单项点击后需要先执行动作再关，否则 close() 会在
-        // 回调之前把整个 popup 拆掉。
-        close-policy: no-auto-close;
+        private property <length> menu-height: 10px + 26px * root.rows;
+
+        // 起点是鼠标，终点不许出面板。这一步不能省：Slint 的 place_popup 发现菜单
+        // 越过主窗体时是**把尺寸裁到窗体大小**（超出的行直接看不见），而不是挪位置。
+        x: Math.max(0px, Math.min(root.pos-x, root.area-width - menu-box.preferred-width));
+        y: Math.max(0px, Math.min(root.pos-y, root.area-height - root.menu-height));
+        // 不再写死 width：PopupWindow 不设宽度时按内容首选尺寸收缩，正好贴住
+        // 最长的标签（"移入其他标签"这种），不再出现"几个字撑满 168px"的空档。
+        height: root.menu-height;
+        // 点 popup 外面或按 Esc 就自动关；菜单项在里面点，仍走各自的 picked→close()。
+        // 之前用 no-auto-close 是为了"先执行再关"，但那也导致点别处、
+        // 甚至收起整个面板后再打开，菜单还赖着不走——那才是关不掉的根因。
+        close-policy: close-on-click-outside;
 
         Rectangle {
             background: #2b2d33;
@@ -256,13 +282,17 @@ slint::slint! {
             border-radius: 6px;
         }
 
-        VerticalBox {
+        menu-box := VerticalBox {
             padding: 4px;
             spacing: 0;
 
             MenuRow {
                 label: "粘贴";
                 picked => { root.paste-requested(); root.close(); }
+            }
+            MenuRow {
+                label: "复制";
+                picked => { root.copy-requested(); root.close(); }
             }
             if root.can-sequence : MenuRow {
                 label: root.item-in-sequence ? "移出序列" : "加入序列";
@@ -274,7 +304,7 @@ slint::slint! {
             }
             if root.can-special : MenuRow {
                 label: "特殊粘贴 ▸";
-                picked => { root.special-requested(); root.close(); }
+                picked => { root.special-requested(self.y); root.close(); }
             }
             if root.can-edit : MenuRow {
                 label: "编辑内容";
@@ -290,7 +320,7 @@ slint::slint! {
             }
             if root.can-move-tab : MenuRow {
                 label: "移入其他标签";
-                picked => { root.move-tab-requested(); root.close(); }
+                picked => { root.move-tab-requested(self.y); root.close(); }
             }
             if root.can-save-file : MenuRow {
                 label: "另存为文件";
@@ -312,13 +342,22 @@ slint::slint! {
     // 它是独立 PopupWindow —— Slint 的 Menu 不支持从一个 popup 里再开子菜单。
     component SpecialMenu inherits PopupWindow {
         in property <[string]> options: [];
+        // 锚点（主窗体坐标）+ 面板可用范围：二级菜单要出现在点开它的那一行上。
+        in property <length> pos-x: 8px;
+        in property <length> pos-y: 66px;
+        in property <length> area-width: 480px;
+        in property <length> area-height: 360px;
         callback chosen(int);
 
-        x: 8px;
-        y: 66px;
+        private property <length> menu-height: 10px + 26px * root.options.length;
+
+        // 一级菜单在 picked 时已经关掉，二级菜单直接盖在它的位置上；
+        // 同样夹在面板内，避免长列表（15 项特殊粘贴）贴底时点不到。
+        x: Math.max(0px, Math.min(root.pos-x, root.area-width - 196px));
+        y: Math.max(0px, Math.min(root.pos-y, root.area-height - root.menu-height));
         width: 196px;
-        height: 10px + 26px * root.options.length;
-        close-policy: no-auto-close;
+        height: root.menu-height;
+        close-policy: close-on-click-outside;
 
         Rectangle {
             background: #2b2d33;
@@ -340,13 +379,22 @@ slint::slint! {
     // 「移入其他标签」二级菜单：CopyQ 的 Move to tab。目标标签列表由 Rust 灌进来。
     component MoveTabMenu inherits PopupWindow {
         in property <[string]> options: [];
+        // 锚点（主窗体坐标）+ 面板可用范围：二级菜单要出现在点开它的那一行上。
+        in property <length> pos-x: 8px;
+        in property <length> pos-y: 66px;
+        in property <length> area-width: 480px;
+        in property <length> area-height: 360px;
         callback chosen(int);
 
-        x: 8px;
-        y: 66px;
+        private property <length> menu-height: 10px + 26px * root.options.length;
+
+        // 一级菜单在 picked 时已经关掉，二级菜单直接盖在它的位置上；
+        // 同样夹在面板内，避免长列表（15 项特殊粘贴）贴底时点不到。
+        x: Math.max(0px, Math.min(root.pos-x, root.area-width - 196px));
+        y: Math.max(0px, Math.min(root.pos-y, root.area-height - root.menu-height));
         width: 196px;
-        height: 10px + 26px * root.options.length;
-        close-policy: no-auto-close;
+        height: root.menu-height;
+        close-policy: close-on-click-outside;
 
         Rectangle {
             background: #2b2d33;
@@ -410,6 +458,7 @@ slint::slint! {
         in-out property <[ClipEntry]> items: [];
         callback search-changed(string);
         callback activate(int);
+        callback copy-to-clipboard(int);
         callback activate-sequence();
         callback toggle-pin(int);
         callback delete-selected(int);
@@ -460,10 +509,25 @@ slint::slint! {
         // 底栏：条数 / 序列 / 待确认删除的提示。
         in property <bool> show-status: false;
         in property <string> status-line: "";
+        // 版本号（搜索行末尾常驻小字），Rust 从 CARGO_PKG_VERSION 灌进来。
+        in property <string> app-version: "";
         // 当前选中行（Rust 需要它来做 F2 / 二次确认删除的判定）。
         in-out property <int> selected-index: -1;
         // 右键菜单的上下文：目标条目的**列表下标**。
         in-out property <int> context-menu-index: -1;
+        // 右键那一刻的指针位置（相对主窗体），三个菜单都从它出发摆放。
+        private property <length> menu-x: 8px;
+        private property <length> menu-y: 40px;
+        // 二级菜单落在一级菜单里被点的那一行：该行在菜单内的 y 偏移。
+        private property <length> menu-offset: 0px;
+
+        // 面板收起时（失焦、Esc、切换）连带关掉任何开着的 popup——`close_all_popups()`
+        // 只在窗口销毁时跑，hide 不会替我们摘掉它们，光靠 close-policy 也拦不住热键收起。
+        public function close-menus() {
+            context-menu.close();
+            special-menu.close();
+            move-tab-menu.close();
+        }
         // 「面板总在最前」是 Window 自带的属性，但它被字面量绑定过就不再生成
         // setter，所以套一层自己的属性再绑回去。
         in property <bool> keep-on-top: true;
@@ -480,6 +544,10 @@ slint::slint! {
         // 右键菜单。PopupWindow 没有 `visible` 属性，只能用 show()/close()。
         // 各动作在菜单组件内部 close() 自己（见 ContextMenu 定义）。
         context-menu := ContextMenu {
+            pos-x: root.menu-x;
+            pos-y: root.menu-y;
+            area-width: root.width;
+            area-height: root.height;
             can-sequence: root.can-sequence;
             can-special: root.can-special;
             can-edit: root.can-edit;
@@ -498,26 +566,41 @@ slint::slint! {
                 : false;
             pin-toggled() => { root.toggle-pin(root.context-menu-index); }
             paste-requested() => { root.activate(root.context-menu-index); }
+            copy-requested() => { root.copy-to-clipboard(root.context-menu-index); }
             delete-requested() => { root.delete-selected(root.context-menu-index); }
             sequence-toggled() => { root.toggle-sequence(root.context-menu-index); }
             edit-requested() => { root.edit-selected(root.context-menu-index); }
             tags-requested() => { root.edit-tags(root.context-menu-index); }
             note-requested() => { root.edit-note(root.context-menu-index); }
-            move-tab-requested() => { move-tab-menu.show(); }
+            move-tab-requested(offset) => {
+                root.menu-offset = offset;
+                move-tab-menu.show();
+            }
             save-file-requested() => { root.save-file(root.context-menu-index); }
             web-search-requested() => { root.web-search(root.context-menu-index); }
             // 「特殊粘贴」在同一组件作用域里能直接引用兄弟节点的名字。
-            special-requested() => { special-menu.show(); }
+            special-requested(offset) => {
+                root.menu-offset = offset;
+                special-menu.show();
+            }
         }
 
         special-menu := SpecialMenu {
             options: root.special-options;
+            pos-x: root.menu-x;
+            pos-y: root.menu-y + root.menu-offset;
+            area-width: root.width;
+            area-height: root.height;
             chosen(index) => { root.apply-transform(root.context-menu-index, index); }
         }
 
         // 目标标签列表（不含当前标签）由 Rust 灌进来；chosen 的 index 是这份列表的下标。
         move-tab-menu := MoveTabMenu {
             options: root.move-tab-options;
+            pos-x: root.menu-x;
+            pos-y: root.menu-y + root.menu-offset;
+            area-width: root.width;
+            area-height: root.height;
             chosen(index) => { root.move-to-tab(index); }
         }
 
@@ -525,7 +608,9 @@ slint::slint! {
             capture-key-pressed(event) => {
                 if event.text == Key.Escape {
                     // 菜单开着时 Esc 只关菜单（逐层退出），否则隐藏整个窗口。
-                    if (special-menu.is-open) {
+                    if (move-tab-menu.is-open) {
+                        move-tab-menu.close();
+                    } else if (special-menu.is-open) {
                         special-menu.close();
                     } else if (context-menu.is-open) {
                         context-menu.close();
@@ -594,7 +679,10 @@ slint::slint! {
                         background: i == root.tab-index
                             ? Palette.accent-background
                             : (tab-hover.has-hover ? #3d4049 : Palette.alternate-background);
+                        animate background { duration: 120ms; easing: ease-out; }
+                        animate border-width { duration: 120ms; easing: ease-out; }
                         tab-hover := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
                             clicked => { root.tab-changed(i); }
                         }
                         Text {
@@ -619,6 +707,14 @@ slint::slint! {
                         preferred-width: 36px;
                         clicked => { root.open-settings(); }
                     }
+                    // 常驻版本号：不用窗口标题（标题是找 HWND 的唯一依据，必须固定），
+                    // 放搜索行末尾做暗色小字，不抢注意力。
+                    Text {
+                        text: root.app-version;
+                        font-size: 0.72rem;
+                        color: Palette.alternate-foreground;
+                        vertical-alignment: center;
+                    }
                 }
 
                 // 类型筛选 chips。不用 Button 的选中态：这里要的是「哪个筛选项
@@ -634,7 +730,10 @@ slint::slint! {
                         background: index == root.filter-kind
                             ? Palette.accent-background
                             : (chip-hover.has-hover ? #3d4049 : Palette.alternate-background);
+                        animate background { duration: 120ms; easing: ease-out; }
+                        animate border-width { duration: 120ms; easing: ease-out; }
                         chip-hover := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
                             clicked => { root.filter-changed(index); }
                         }
                         Text {
@@ -661,7 +760,10 @@ slint::slint! {
                         background: index == root.tag-index
                             ? Palette.accent-background
                             : (tag-hover.has-hover ? #3d4049 : Palette.alternate-background);
+                        animate background { duration: 120ms; easing: ease-out; }
+                        animate border-width { duration: 120ms; easing: ease-out; }
                         tag-hover := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
                             clicked => { root.tag-changed(index); }
                         }
                         Text {
@@ -683,9 +785,11 @@ slint::slint! {
                     item-activated(index) => { root.activate(index); }
                     sequence-click(index) => { root.ctrl-click-sequence(index); }
                     current-changed(index) => { root.selection-changed(index); }
-                    // 右键：记下目标下标，然后 show() 菜单。
-                    // PopupWindow 的位置不能运行时设定，所以不传坐标。
-                    item-context-menu(index) => {
+                    // 右键：先记下坐标和目标下标，再 show()——菜单的 x/y 是
+                    // show() 时才求值的绑定，所以这两行必须在 show 之前。
+                    item-context-menu(index, x, y) => {
+                        root.menu-x = x;
+                        root.menu-y = y;
                         root.context-menu-index = index;
                         context-menu.show();
                     }
@@ -1090,7 +1194,10 @@ slint::slint! {
         // 图标必须在组件构造时就是非空的：Slint 的托盘后端只有拿到可解码的
         // 位图才会去注册 Shell_NotifyIcon，构造后再补会导致图标出不来。
         icon: @image-url("../assets/tray-icon.png");
-        tooltip: "snip — 剪贴板历史";
+        // 版本号由 Rust 从 CARGO_PKG_VERSION 灌进来；tooltip 绑定到属性而非
+        // 字面量，属性变化才会经 ChangeTracker 推给 Shell_NotifyIconW(NIM_MODIFY)。
+        in property <string> app-version: "";
+        tooltip: "snip " + root.app-version + " — 剪贴板历史";
         title: "snip";
 
         // 动态部分：「最近 N 条」列表、「暂停记录」的文案都跟着设置变。
@@ -1305,6 +1412,8 @@ fn now_secs() -> u64 {
 /// Render the visible list (filtered by `query`) plus a parallel id mapping so a
 /// displayed row can be mapped back to the real entry. Image entries get a cached
 /// thumbnail so we never keep full-resolution bitmaps in RAM.
+///
+/// 置顶的条目排在最前（Ditto 的 Sticky 就是这么排的），其余保持存储顺序（新→旧）。
 fn render(
     store: &Store,
     query: &str,
@@ -1316,8 +1425,9 @@ fn render(
     let entries = store.entries();
     let matcher = Matcher::build(query, s);
     let now = now_secs();
-    let mut items = Vec::new();
-    let mut ids = Vec::new();
+    // items 与 ids 成对搬运：UI 侧选中、右键菜单、预览全按显示下标寻址，
+    // 两者一旦错位，菜单就会作用到别的条目上。
+    let mut rows: Vec<(ClipEntry, u64)> = Vec::new();
     for e in entries {
         // 类型 chips → 搜索词 → 标签 → 「隐藏命中」的正则（CopyQ 的 Hide items：
         // 只影响这一屏的显示，条目照旧记录和存储）。
@@ -1361,18 +1471,23 @@ fn render(
         } else {
             String::new()
         };
-        items.push(ClipEntry {
-            is_image: e.is_image,
-            label: make_label(&e, s.clip_lines).as_str().into(),
-            thumb,
-            pinned: e.pinned,
-            meta: meta.as_str().into(),
-            pasted: s.show_paste_mark && e.paste_count > 0,
-            in_sequence: seq.contains(&e.id),
-        });
-        ids.push(e.id);
+        let id = e.id;
+        rows.push((
+            ClipEntry {
+                is_image: e.is_image,
+                label: make_label(&e, s.clip_lines).as_str().into(),
+                thumb,
+                pinned: e.pinned,
+                meta: meta.as_str().into(),
+                pasted: s.show_paste_mark && e.paste_count > 0,
+                in_sequence: seq.contains(&id),
+            },
+            id,
+        ));
     }
-    (items, ids)
+    // 稳定排序：只把置顶整体提到前面，组内仍是存储顺序（新→旧）。
+    rows.sort_by(|a, b| b.0.pinned.cmp(&a.0.pinned));
+    rows.into_iter().unzip()
 }
 
 /// 把「生效设置」灌进主窗口。每个分支都只在对应开关打开时才偏离 0.1.x 的形态。
@@ -1863,6 +1978,11 @@ impl App {
         }
         let _ = w.show();
         *self.visible.lock().unwrap() = true;
+        // show() 只负责「摆出来」：Windows 的前台锁会拒绝后台进程的激活请求，
+        // 窗口出现了焦点却还留在原程序——搜索框打不了字，watchdog 也永远
+        // 等不到「拿过一次焦点」，失焦自动收起整个失效。所以每次显示都
+        // 显式把焦点抢过来（见 win32::activate_own_window 的完整说明）。
+        win32::activate_own_window("snip");
         self.refresh();
         if s.hide_on_blur {
             spawn_focus_watchdog(self.ui.clone(), self.visible.clone());
@@ -1871,6 +1991,7 @@ impl App {
 
     fn hide(&self) {
         if let Some(w) = self.ui.upgrade() {
+            w.invoke_close_menus();
             let _ = w.hide();
         }
         *self.visible.lock().unwrap() = false;
@@ -1958,20 +2079,32 @@ fn refresh_tray(s: &Settings, store: &Store) {
 /// 而窗口本来就是「点开→选中→双击」的操作，50ms 的延迟感知不到。
 fn spawn_focus_watchdog(ui: Weak<AppWindow>, visible: Arc<Mutex<bool>>) {
     std::thread::spawn(move || {
-        // 阶段一：等窗口真的拿到前台焦点。show() 那一下焦点还没落到我们进程上，
-        // 这时候「不是前台」不等于「用户点了别处」——就这么判定会把面板一出现就关掉。
-        // 所以先一直等到确认拿到过一次焦点；期间面板被别的途径关掉就退出。拿不到焦点
-        // 就绝不收——宁可在桌上多留一会儿，也不在用户眼皮底下秒关。
+        // 阶段一：等窗口真的拿到前台焦点。show() 那一下 WM_ACTIVATE 还没走完，
+        // 这时候「不是前台」不等于「用户点了别处」——就这么判定会把面板
+        // 一出现就关掉。所以先等到确认拿到过一次焦点；期间面板被别的途径
+        // 关掉就退出。show() 里的 activate_own_window 通常让这一步几十毫秒
+        // 内成立；万一焦点被前台锁挡住始终进不来（前台是提权窗口之类），
+        // 最多等 2s 就进入阶段二——带着「原前台豁免」兜底，失焦收起不能
+        // 因为一次抢焦点失败就整个瘫痪。
+        let mut focused_at_all = false;
+        let mut waited = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(40));
             if !*visible.lock().unwrap() {
                 return;
             }
             if paste::foreground_is_ours() {
+                focused_at_all = true;
+                break;
+            }
+            waited += 40;
+            if waited >= 2000 {
                 break;
             }
         }
-        // 阶段二：确认在前台之后，焦点一旦跑到别的进程 → 收起面板。
+        // 阶段二：焦点一旦跑到别的进程 → 收起面板。
+        // 没拿到过焦点就进来的（上面 2s 兜底路径）：焦点还停在 show() 之前
+        // 那个窗口属于「用户还没点任何地方」，不收；点去了别的程序才收。
         loop {
             std::thread::sleep(Duration::from_millis(50));
             if !*visible.lock().unwrap() {
@@ -1980,10 +2113,16 @@ fn spawn_focus_watchdog(ui: Weak<AppWindow>, visible: Arc<Mutex<bool>>) {
             if paste::foreground_is_ours() {
                 continue;
             }
+            if !focused_at_all && paste::foreground_is_previous() {
+                continue;
+            }
             // 焦点跑到别的程序了 → 收起面板。真正的 hide() 必须回事件循环线程做。
             *visible.lock().unwrap() = false;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = ui.upgrade() {
+                    // 与 App::hide 同一套收尾：hide 不会替我们摘掉开着的 popup，
+                    // 光靠 close-policy 拦不住这种「面板已不见、菜单还赖着」。
+                    w.invoke_close_menus();
                     let _ = w.hide();
                 }
             });
@@ -2159,6 +2298,8 @@ fn open_settings_window(sw: &SettingsWindow, store: &Store) {
     sw.set_profile(s.profile.as_str().into());
     fill_readonly(sw, store);
     let _ = sw.show();
+    // 与主面板同理：首次 show 的激活请求可能被前台锁拒掉，设置窗出现却没焦点。
+    win32::activate_own_window("snip 设置");
 }
 
 /// 从设置控件读回一份 Config。`capture_paused` 不在控件上（它由托盘切换），
@@ -2277,6 +2418,26 @@ fn main() {
     if cli::run_cli() {
         return;
     }
+    // 单实例交接（协议见 single.rs 顶部注释）：已有常驻时，新实例要么把它
+    // 等退、自己接班，要么（自己更旧）弹窗说明后退出。必须放在碰任何数据
+    // 文件之前，否则会跟还没退场的旧实例抢同一份 history.json。
+    match single::acquire() {
+        single::Outcome::Primary => {}
+        single::Outcome::Superseded(running) => {
+            single::say(&format!(
+                "已有更新版本的 snip 在运行（v{running}），本次启动（v{}）已退出。",
+                env!("CARGO_PKG_VERSION")
+            ));
+            return;
+        }
+        single::Outcome::HandoverTimeout => {
+            single::say(
+                "检测到另一个 snip 实例正在运行，但 10 秒内没有退场（可能是还没有\
+                 交接协议的旧版本）。请先在托盘菜单退出旧实例，再重新启动。",
+            );
+            return;
+        }
+    }
     let cfg = Config::load();
     let settings = cfg.active();
     let dir = data_dir(&settings);
@@ -2317,6 +2478,9 @@ fn main() {
     let settings_win = SettingsWindow::new().unwrap();
     let settings_win_weak = settings_win.as_weak();
 
+    // 版本号单一来源是 Cargo.toml：主界面小字与托盘 tooltip 都从这里拿。
+    let version: SharedString = format!("v{}", env!("CARGO_PKG_VERSION")).into();
+    ui.set_app_version(version.clone());
     apply_window_flags(&ui, &settings);
     let opts: Vec<SharedString> = HOTKEY_PRESETS.iter().map(|s| (*s).into()).collect();
     settings_win.set_hotkey_options(ModelRc::new(VecModel::from(opts)));
@@ -2499,6 +2663,19 @@ fn main() {
             if let Some(id) = id {
                 paste_ids(&a, &[id], None);
             }
+        });
+    }
+    // 右键菜单「复制」：只把那条内容写进剪贴板占位，不隐藏面板、不模拟 Ctrl+V、
+    // 不记 paste 次数——就是 Ditto/CopyQ 的 "copy"（Load Clipboard Only 但不粘贴）。
+    {
+        let a = app.clone();
+        ui.on_copy_to_clipboard(move |idx| {
+            let id = a.ids.lock().unwrap().get(idx.max(0) as usize).copied();
+            let Some(id) = id else { return };
+            let Some(e) = a.store.by_id(id) else { return };
+            let s = a.settings();
+            let payload = e.text.clone();
+            write_clipboard(&a.store, Some(&e), &payload, &s);
         });
     }
     {
@@ -2834,6 +3011,9 @@ fn main() {
     //
     // `tray` 必须活到 main 结束：组件被 drop 时托盘图标会从系统栏消失。
     let tray = TrayIcon::new().unwrap();
+    // 构造后立刻补版本号：tooltip 绑定在 app-version 上，属性一变，
+    // Slint 的 tooltip_tracker 就会走 Shell_NotifyIconW(NIM_MODIFY) 更新气泡。
+    tray.set_app_version(version.clone());
     TRAY.with(|t| *t.borrow_mut() = Some(tray.as_weak()));
     {
         {
@@ -3021,6 +3201,20 @@ fn main() {
         });
     }
 
+    // --- 单实例交接的接收端 ---
+    //
+    // 新版本实例启动时会置位退出事件（single.rs 的协议），这条守护线程等到
+    // 它就存盘、退事件循环——与托盘「退出 snip」同一条优雅退场路径，托盘
+    // 图标随进程结束由系统收走。store.save() 在轮询线程里本来就在跑，这里
+    // 的调用线程是安全的。
+    {
+        let store = store.clone();
+        single::spawn_exit_watcher(move || {
+            store.save();
+            let _ = slint::quit_event_loop();
+        });
+    }
+
     // Start hidden (resident in tray), run the event loop.
     let _ = slint::run_event_loop();
 }
@@ -3117,6 +3311,28 @@ mod tests {
         assert!(kind_matches(&img, 2));
         assert!(kind_matches(&file, 3));
         assert!(kind_matches(&text, 0) && kind_matches(&img, 0));
+    }
+
+    /// 置顶排在最前，组内仍是存储顺序（新→旧）；ids 必须跟着一起动，
+    /// 否则右键菜单会作用到别的条目上。
+    #[test]
+    fn pinned_entries_sort_to_the_top() {
+        let dir = std::env::temp_dir().join(format!("snip-render-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.clone(), Policy::default());
+        for t in ["a", "b", "c", "d"] {
+            store.add(t.to_string(), "test");
+        }
+        let stored = store.entries(); // 新→旧：d c b a
+        let id_b = stored[2].id;
+        store.toggle_pin(id_b);
+
+        let (items, ids) = render(&store, "", 0, &Settings::default(), &[], "");
+        let labels: Vec<String> = items.iter().map(|i| i.label.as_str().to_string()).collect();
+        assert_eq!(labels, ["b", "d", "c", "a"]);
+        assert_eq!(ids[0], id_b);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 分隔符为空时不能让序列粘成一坨：回退到换行。

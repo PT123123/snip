@@ -1,17 +1,23 @@
 #!/usr/bin/env python
 """生成 snip 的应用图标（多尺寸 ICO + 托盘 PNG）。
 
-现有图标是「蓝底白纸剪贴板」，在任务栏/托盘的 16-24px 小尺寸下辨识度很低——
-白纸和蓝底对比虽强但形状太规整，跟一堆图标混在一起分不出来。
+上一版是「橙底圆角方块里再放一个深棕圆角剪贴板」，两个问题：
+  - 内外两层同为圆角矩形，形状重复，等于白占一圈面积；
+  - 剪贴板主体用的深棕黑（58,42,38）就是图标外缘，在暗色任务栏/托盘上
+    跟背景糊成一片，轮廓直接消失。
 
-这个版本的取舍：
-  - **暖橙底 + 深色剪贴板 + 白色纸页**：橙色在Win11 任务栏的冷灰/蓝调图标群里
-    是少数派，扫一眼就能定位。
-  - **剪贴板顶部加夹子**：多一条轮廓线，小尺寸下剪贴板和「文件/文档」类图标
-    不再混淆。
-  -纸页用略微偏左的短横线示意文字行：16px 下画不出三行线，但一条粗横线
-    能保住「这是张纸」的语义。
-  - 全程4x 超采样绘制再缩小，避免小尺寸下的锯齿和糊边。
+这一版的取舍：
+  - **剪贴板主体就是图标外廓**：主体撑满画布，边缘按它的圆角抠成 alpha，
+    外面不再填任何一层。橙色的活从「底板」交给「主体」，任务栏冷色群里的
+    辨识度保住，面积还大了近一倍。
+  - **外缘一律亮色**：主体是自亮的暖橙渐变，紧贴内缘再描一道浅琥珀高光，
+    暗色背景下靠亮边把自己从背景里抠出来；深色只允许出现在图形内部
+    （夹子描边、纸上的墨线），不参与外轮廓。
+  - **纸页改直角 + 右上折角**：内层不再用圆角，跟主体的圆角外廓拉开形状差，
+    消掉「两层同形」；折角在小尺寸下也保住「这是张纸」的语义。
+  - **夹子压在主体上沿内侧**：主体已经贴边，夹子不能像旧版那样探出上沿，
+    改成浅色金属块压在顶部，配一道深琥珀描边把它从橙底里分出来。
+  - 全程 4x 超采样绘制再缩小，避免小尺寸下的锯齿和糊边。
 
 不依赖 PIL 之外的任何东西；输出目录由调用方给。
 """
@@ -24,17 +30,18 @@ from PIL import Image, ImageDraw
 # 4x 超采样因子
 SS = 4
 
-# 主色板。橙色做底是因为它在任务栏冷色群里跳得最狠。
-BG_TOP = (255, 150, 50)
-BG_BOTTOM = (240, 106, 24)      # 竖向渐变底
-BOARD = (58, 42, 38)            # 剪贴板主体：深棕黑，比纯黑柔和
-BOARD_SHADE = (38, 27, 24)      # 剪贴板右侧暗部，做出厚度
-CLIP = (94, 68, 60)             # 顶部夹子
+# 主色板。橙色留给剪贴板主体自己——它现在是唯一的底。
+BOARD_TOP = (255, 158, 62)      # 主体上端
+BOARD_BOTTOM = (236, 96, 18)    # 主体下端，竖向渐变做出一点体积
+BOARD_SHADE = (198, 74, 12)     # 下缘暗带 + 夹子描边：暖色的深档，不是黑
+RIM = (255, 208, 148)           # 内缘高光描边：暗色背景下靠它把自己抠出来
+CLIP = (250, 238, 220)          # 顶部夹子：浅色金属
+CLIP_SHADE = (214, 198, 176)    # 夹子下沿，压出厚度
 PAPER = (255, 252, 245)         # 纸页：带一点暖白，避免纯白刺眼
-LINE = (176, 164, 158)          # 纸上的文字行
-RING = (255, 255, 255, 0)       # 占位，不用
+PAPER_FOLD = (226, 216, 202)    # 折角背面
+LINE = (186, 112, 52)           # 纸上的文字行：暖褐，白纸上够黑、又不是黑
 
-# 托盘与标题栏用的最小边长。ICO 里放齐16/20/24/32/40/48/64/128/256，
+# 托盘与标题栏用的最小边长。ICO 里放齐 16/20/24/32/40/48/64/128/256，
 # Windows 会按需挑最接近的，缩放由系统做。
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
@@ -45,66 +52,77 @@ def draw_icon(px: int) -> Image.Image:
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    # --- 圆角底板 ---
-    r = int(n * 0.22)
-    for y in range(n):
-        t = y / max(1, n - 1)
-        c = (
-            round(BG_TOP[0] + (BG_BOTTOM[0] - BG_TOP[0]) * t),
-            round(BG_TOP[1] + (BG_BOTTOM[1] - BG_TOP[1]) * t),
-            round(BG_TOP[2] + (BG_BOTTOM[2] - BG_TOP[2]) * t),
-            255,
-        )
-        d.line([(0, y), (n, y)], fill=c)
-    # 把圆角外的像素抠掉
-    mask = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, n - 1, n - 1], radius=r, fill=255)
-    img.putalpha(mask)
-
-    # --- 剪贴板主体 ---
-    bx0, bx1 = int(n * 0.20), int(n * 0.80)
-    by0, by1 = int(n * 0.25), int(n * 0.84)
-    br = int(n * 0.055)
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=br, fill=BOARD)
-    # 右侧 2px 暗部，给一点厚度
+    # --- 剪贴板主体：撑满画布，外廓即图标外形 ---
+    bx0, by0 = int(n * 0.035), int(n * 0.028)
+    bx1, by1 = int(n * 0.965), int(n * 0.972)
+    br = int(n * 0.215)
+    for y in range(by0, by1 + 1):
+        t = (y - by0) / max(1, by1 - by0)
+        c = tuple(
+            round(BOARD_TOP[i] + (BOARD_BOTTOM[i] - BOARD_TOP[i]) * t) for i in range(3)
+        ) + (255,)
+        d.line([(bx0, y), (bx1, y)], fill=c)
+    # 下缘一条暗带做出厚度；留在轮廓内侧，不碰外缘
     d.rounded_rectangle(
-        [bx1 - int(n * 0.035), by0, bx1, by1], radius=br, fill=BOARD_SHADE
+        [bx0, int(n * 0.885), bx1, by1], radius=br, fill=BOARD_SHADE
     )
 
-    # --- 纸页 ---
-    px0, px1 = bx0 + int(n * 0.09), bx1 - int(n * 0.13)
-    py0, py1 = by0 + int(n * 0.14), by1 - int(n * 0.09)
-    d.rounded_rectangle(
-        [px0, py0, px1, py1], radius=int(n * 0.02), fill=PAPER
+    # --- 纸页：直角 + 右上折角，跟主体的圆角外廓拉开形状差 ---
+    px0, py0 = int(n * 0.185), int(n * 0.30)
+    px1, py1 = int(n * 0.815), int(n * 0.885)
+    fold = int(n * 0.115)
+    d.polygon(
+        [(px0, py0), (px1 - fold, py0), (px1, py0 + fold), (px1, py1), (px0, py1)],
+        fill=PAPER,
+    )
+    d.polygon(
+        [(px1 - fold, py0), (px1, py0 + fold), (px1 - fold, py0 + fold)],
+        fill=PAPER_FOLD,
     )
 
     # --- 纸上的文字行 ---
     # 只画两条：16px 缩放后三行会糊成一坨，两条还能看出「有行距」。
-    lh = max(1, int(n * 0.035))
-    lx0, lx1 = px0 + int(n * 0.045), px1 - int(n * 0.045)
-    for i, frac in enumerate((0.34, 0.58)):
+    lh = max(1, int(n * 0.038))
+    lx0 = px0 + int(n * 0.055)
+    lx1 = px1 - int(n * 0.055)
+    for i, (frac, wfrac) in enumerate(((0.24, 1.0), (0.46, 0.62))):
         y = py0 + round((py1 - py0) * frac)
-        d.rectangle([lx0, y, lx1, y + lh], fill=LINE)
-        # 第二行短一点，像真实的文本段落
-        if i == 1:
-            d.rectangle([lx1 - round((lx1 - lx0) * 0.34), y, lx1, y + lh], fill=PAPER)
+        d.rectangle([lx0, y, lx0 + round((lx1 - lx0) * wfrac), y + lh], fill=LINE)
 
-    # --- 顶部夹子 ---
-    cx0, cx1 = n * 0.38, n * 0.62
-    cy0, cy1 = by0 - int(n * 0.045), by0 + int(n * 0.115)
+    # --- 顶部夹子：压在主体上沿内侧，浅色块 + 暖深描边分离 ---
+    cx0, cx1 = int(n * 0.345), int(n * 0.655)
+    cy0, cy1 = int(n * 0.075), int(n * 0.30)
+    cr = int(n * 0.055)
     d.rounded_rectangle(
-        [cx0, cy0, cx1, cy1], radius=int(n * 0.035), fill=CLIP
+        [cx0, cy0, cx1, cy1],
+        radius=cr,
+        fill=CLIP,
+        outline=BOARD_SHADE,
+        width=max(1, int(n * 0.018)),
     )
-    # 夹子中间的小凹槽
-    d.rectangle(
-        [
-            cx0 + round(n * 0.045),
-            round(cy0 + n * 0.045),
-            cx1 - round(n * 0.045),
-            round(cy0 + n * 0.070),
-        ],
+    # 夹子下沿的厚度 + 中间凹槽
+    d.rectangle([cx0 + cr, cy1 - int(n * 0.030), cx1 - cr, cy1], fill=CLIP_SHADE)
+    d.rounded_rectangle(
+        [cx0 + int(n * 0.075), cy0 + int(n * 0.045), cx1 - int(n * 0.075),
+         cy0 + int(n * 0.088)],
+        radius=int(n * 0.018),
         fill=BOARD_SHADE,
     )
+
+    # --- 内缘高光描边：暗色背景下靠亮边读出轮廓，外缘不留任何深色 ---
+    d.rounded_rectangle(
+        [bx0, by0, bx1, by1],
+        radius=br,
+        outline=RIM,
+        width=max(1, int(n * 0.028)),
+    )
+
+    # 主体圆角之外全部透明：图标外形就是这块剪贴板自己。
+    mask = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [bx0, by0, bx1, by1], radius=br, fill=255
+    )
+    img.putalpha(mask)
 
     return img.resize((px, px), Image.LANCZOS)
 
@@ -127,9 +145,7 @@ def main() -> None:
 
     # ICO：多尺寸合一。Windows 资源管理器、任务栏、Alt-Tab 都吃这个。
     ico = assets / "app.ico"
-    ico_frames = [draw_icon(s) for s in ICO_SIZES]
-    # Pillow 的 append_images 要求所有图同尺寸，所以用最大画布手工拼 ICO。
-    # Pillow >= 9 支持 resample 去重，但为稳妥起见走 save 时的 sizes 参数。
+    # Pillow 的 append_images 要求所有图同尺寸，所以走 save 时的 sizes 参数。
     win.save(
         ico,
         format="ICO",

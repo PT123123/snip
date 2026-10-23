@@ -23,8 +23,8 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 |---|---|---|---|
 | 每个标签一份独立历史 | `tabs_enabled` + `tabs` | 标签与命令 | [src/config.rs:544](src/config.rs#L544) `tab_names`，[src/store.rs:87](src/store.rs#L87) `tab_file` |
 | 运行期切标签（不重启） | — | 主界面标签条 | [src/store.rs:172](src/store.rs#L172) `use_tab`：先落盘当前、再读目标 |
-| 记住上次停在哪个标签 | — | — | [src/main.rs:1580](src/main.rs#L1580) `read_active_tab`（`active-tab.txt`） |
-| Ctrl+Tab 循环 / Ctrl+1..9 直达 | — | 主界面 | [src/main.rs:1560](src/main.rs#L1560) `switch_tab` |
+| 记住上次停在哪个标签 | — | — | [src/main.rs:1617](src/main.rs#L1617) `read_active_tab`（`active-tab.txt`） |
+| Ctrl+Tab 循环 / Ctrl+1..9 直达 | — | 主界面 | [src/main.rs:1597](src/main.rs#L1597) `switch_tab` |
 | Move to tab（把一条挪进别的标签） | `tabs_enabled` | 右键 → 移入其他标签 | [src/store.rs:201](src/store.rs#L201) `move_to_tab`（换 id，避免跨标签撞号） |
 
 标签存成 `tabs/<名>.json`（默认标签仍是 `history.json`），图片位图共用 `img/` 目录不按标签分。
@@ -35,7 +35,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
 | 给条目写一条附注 | `notes_enabled` | 标签与命令 + 右键「写附注」 | [src/store.rs:599](src/store.rs#L599) `set_note`；`Entry.note` 落进 JSON，导出/备份都带上 |
-| 按标签筛选列表 | `tags_enabled`（Ditto 轮已有） | 主界面 chips | [src/main.rs:1702](src/main.rs#L1702) `apply_tab_bar` 灌 chips，`render` 按 `tag` 过滤 |
+| 按标签筛选列表 | `tags_enabled`（Ditto 轮已有） | 主界面 chips | [src/main.rs:1739](src/main.rs#L1739) `apply_tab_bar` 灌 chips，`render` 按 `tag` 过滤 |
 | Hide items（命中的这一屏不显示，但仍记录） | `hide_pattern` | 标签与命令 | [src/config.rs:562](src/config.rs#L562) `hides`；非法正则退化成子串 |
 
 ### 自动命令（CopyQ 的 Commands）
@@ -43,7 +43,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
 | 内容命中正则就自动跑一条命令 | `commands` | 标签与命令（多行框） | [src/config.rs:178](src/config.rs#L178) `ClipCommand::parse_line`，[src/config.rs:578](src/config.rs#L578) `auto_commands` |
-| 命令执行后不把这条存进历史（Remove） | `commands` 的 `remove` 旗标 | 标签与命令 | [src/main.rs:2945](src/main.rs#L2945) 捕获线程判 `remove` |
+| 命令执行后不把这条存进历史（Remove） | `commands` 的 `remove` 旗标 | 标签与命令 | [src/main.rs:3007](src/main.rs#L3007) 捕获线程判 `remove` |
 
 命令行格式 `名称|匹配正则|命令|旗标`（对应 CopyQ 的 command 文件），命令里的 `{}` 换成临时文件路径，
 沿用了 Ditto 轮 `on_copy_command` 的同一套「不把复制内容拼进命令行」约定；每条命令写自己的 `cmd-<n>.txt`，
@@ -54,7 +54,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 跳过被标记为私有的剪贴板 | `skip_excluded_formats` | 标签与命令 | [src/win32.rs:383](src/win32.rs#L383) `clipboard_marked_private`，[src/main.rs:2931](src/main.rs#L2931) 捕获线程整轮跳过 |
+| 跳过被标记为私有的剪贴板 | `skip_excluded_formats` | 标签与命令 | [src/win32.rs:383](src/win32.rs#L383) `clipboard_marked_private`，[src/main.rs:2993](src/main.rs#L2993) 捕获线程整轮跳过 |
 | 历史文件静态加密 | `encrypt_history` | 标签与命令 | [src/win32.rs:399](src/win32.rs#L399) `protect_bytes`（DPAPI，当前用户范围，零新依赖） |
 | 命令行控制常驻实例 | `cli_control` | 标签与命令 | [src/cli.rs:20](src/cli.rs#L20) `run_cli`，[src/config.rs:359](src/config.rs#L359) `send_ctl` |
 
