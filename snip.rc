@@ -1,0 +1,54 @@
+// snip.rc — 资源脚本：把多尺寸图标和版本信息编进 exe 的 PE 资源段。
+//
+// 为什么不用 embed-resource crate：它面向 .rc 编译流程的宏参数注入，
+// 而我们要嵌入的是一份 9 尺寸的 .ico（本机embed-resource 3.0.x没有
+// ResourceType API）。直接调Windows SDK 自带的 rc.exe 是MSVC 工具链的
+// 标准做法，产物一致，也不多引入依赖。
+//
+// 引用路径用相对路径：rc.exe 以 .rc 文件所在目录为工作目录，
+// 所以 ICON_PATH 里的 assets/... 能正确解析。
+
+// ICON 语句：Windows 会把app.ico 里所有尺寸收进同一个 RT_GROUP_ICON，
+// 再按窗口的 DPI / 显示大小挑最合适的那一张。这就是「任务栏图标很糊」
+// 的标准解法—— 只嵌一个 256px 的话，16px 的位置会被强行缩小。
+IDI_APP_ICON ICON "assets/app.ico"
+
+// 版本资源：任务管理器「属性」页和 Alt-Tab 的详情面板读它。
+// version.h 由 build.rs 从 Cargo.toml 的 version 字段生成到 OUT_DIR，
+// snip.rc 通过 rc.exe 的 /I<OUT_DIR> 把它引进来（见 build.rs），
+// 这样版本号只有 Cargo.toml 一个来源。
+#include "version.h"
+// VOS_NT_WINDOWS32 / VFT_APP / VFT2_UNKNOWN 这类 FILEOS/FILETYPE 关键字
+// 定义在 winver.h，不引它rc.exe 会报 RC2104 undefined keyword。
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION    VER_MAJOR,VER_MINOR,VER_PATCH,VER_BUILD
+PRODUCTVERSION VER_MAJOR,VER_MINOR,VER_PATCH,VER_BUILD
+// FILEFLAGSMASK/VS_FFI_FILEFLAGSMASK 来自 winver.h，rc.exe 默认不引入，
+// 而 FILEFLAGS=0 时这个掩码没有实际作用，直接省略。
+FILEFLAGS      0
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // 0409=en-US, 04B0=Unicode
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "snip\0"
+            VALUE "FileDescription",  "snip - clipboard history\0"
+            VALUE "FileVersion",      VER_STR "\0"
+            VALUE "InternalName",     "snip\0"
+            VALUE "LegalCopyright",   "\0"
+            VALUE "OriginalFilename", "snip.exe\0"
+            VALUE "ProductName",      "snip\0"
+            VALUE "ProductVersion",   VER_STR "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

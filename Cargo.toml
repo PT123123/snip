@@ -1,0 +1,58 @@
+[package]
+name = "snip"
+version = "0.1.2"
+edition = "2021"
+
+[dependencies]
+# default-features = false + 显式列举，让二进制和常驻内存都可控：
+#   - 不开 `default`           → 省掉 renderer-femtovg（GPU 路径，本机退化到 WARP
+#                               软件光栅化器，实测白吃 ~70MB）和 accessibility
+#                               （accesskit → uiautomationcore.dll）
+#   - 不开 `accessibility`     → 剪贴板面板不需要读屏无障碍树
+#   - 只留 `renderer-software` → 编译期钉死软件渲染，不再运行时挑后端
+#   - 保留 `system-tray`       → 托盘图标依赖它
+slint = { version = "1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "system-tray",
+] }
+arboard = { version = "3", features = ["image-data"] }
+global-hotkey = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Ditto 的正则搜索与「内容忽略模式」。default-features=false 砍掉 aho-corasick
+# 等多模匹配依赖：这里只拿 ≤1000 条做单模式匹配，用不上那套体积。
+# unicode-perl 不能省：少了它 `\d`/`\w`/`\s` 直接解析失败，用户写「忽略 6 位数字」
+# 这类模式会静默退化成子串匹配（测试里就是这么发现的）。
+regex = { version = "1", default-features = false, features = [
+    "std",
+    "unicode-case",
+    "unicode-perl",
+] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# 粘贴：记录唤出前的前台窗口句柄 + 归还焦点 + 模拟 Ctrl+V
+# 捕获侧还要读 CF_HDROP（文件列表）和前台进程名（按应用忽略名单）
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_System_Console",
+    "Win32_Security_Cryptography",
+    "Win32_Graphics_Gdi",
+] }
+
+[profile.release]
+opt-level = "z"     # 体积优先：常驻工具，代码段越小越好
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
