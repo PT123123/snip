@@ -21,22 +21,85 @@ use slint::{Image, ModelRc, SharedString, VecModel, Weak};
 
 use config::{
     build_hotkey, data_dir, set_startup, ClipCommand, Config, Settings, HOTKEY_PRESETS,
-    SLOT_HOTKEYS, TRAY_CLIP_MAX,
+    SLOT_HOTKEYS, THEME_NAMES, TRAY_CLIP_MAX,
 };
 use store::{Entry, Policy, Store};
 
 slint::slint! {
-    // Dark is the app's fixed default: std-widgets resolve every control from
-    // FluentPalette, and the two hardcoded row colors below come from the same
-    // palette so the list matches the surrounding chrome.
-    #[style = "fluent-dark"]
-    import { VerticalBox, HorizontalBox, TextEdit, Button, CheckBox, ComboBox, SpinBox, GroupBox, ScrollView, TabWidget, Palette } from "std-widgets.slint";
+    // 主题机制：std-widgets 的颜色都走 fluent 的 Palette 全局，其中只有
+    // color-scheme 可以在运行期改（深/浅切换），各颜色属性是 out——所以
+    // 编译期钉 `fluent`（而非 fluent-dark），深浅由 Theme.apply() 在运行期
+    // 推给每个窗口；强调色自动跟随 Windows 系统强调色（accentify）。
+    // 自绘部分（列表行、菜单、卡片、导航）不依赖 Palette 的具体色值，
+    // 一律引用 Theme 全局，由 Rust 侧的主题表灌入（见 THEMES）。
+    #[style = "fluent"]
+    import { VerticalBox, HorizontalBox, TextEdit, Button, CheckBox, ComboBox, SpinBox, ScrollView, Palette } from "std-widgets.slint";
+
+    export struct NavPage {
+        icon: string,
+        name: string,
+    }
+
+    // 主题选择块（外观页）的一张缩略样本：颜色由 Rust 侧主题表灌入，
+    // 不取当前 Theme 全局——要展示的是「选了会变成什么样」。
+    export struct ThemeSwatch {
+        name: string,
+        dark: bool,
+        bg: color,
+        surface: color,
+        alt: color,
+        hover: color,
+        text: color,
+        dim: color,
+        border: color,
+    }
+
+    // 自绘部分的配色。Rust 侧 THEMES 表把整套颜色灌进来；下面的默认值
+    // 就是 dark 主题，保证主题未灌入前（组件刚构造的一瞬）也是成型的。
+    export global Theme {
+        in property <int> selected: 0;
+        in property <bool> dark: true;
+        in property <color> bg: #1e1f23;
+        in property <color> surface: #282a30;
+        in property <color> alt: #232529;
+        in property <color> hover: #33363c;
+        in property <color> field: #17181b;
+        in property <color> border: #3a3d45;
+        in property <color> text: #e8eaed;
+        in property <color> dim: #9aa0a6;
+        in property <color> seq: #24422d;
+        in property <color> danger: #4a2b30;
+
+        // std-widgets 只吃 fluent 的 Palette：把深浅推过去，强调色仍由
+        // 系统强调色决定（accentify）。三个窗口各持有一份 Palette 实例，
+        // Rust 在灌完 Theme 后 invoke_apply_theme() 逐窗调用。
+        public function apply() {
+            Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+
+    // 设置窗口自己的界面状态：搜索过滤命中结果由 Rust 算好推进来
+    // （Slint 没有子串匹配，逻辑放 Rust 才能单测），页码由侧边导航点击改。
+    export global SettingsUi {
+        in property <bool> searching: false;
+        in property <bool> any-match: true;
+        in property <bool> page-has-cards: true;
+        in property <int> page: 0;
+        in property <[bool]> nav-matched: [];
+        in property <[bool]> card-matched: [];
+    }
 
     export struct ClipEntry {
-        is_image: bool,
+        // 条目类型：0 文本 / 1 图片 / 2 文件。只有图片会在行首画缩略图，
+        // 文本和文件不再有类型方片（行首那枚 ¶/▤ 没人认得，已删）。
+        // 和「类型筛选」chips 同一套语义（那边是 1/2/3，多一个「全部」）。
+        kind: int,
         label: string,
         thumb: image,
         pinned: bool,
+        // 多选模式里这一条有没有被勾上。只在 `multi-mode` 为真时画得出勾选框，
+        // 关掉多选等于这个字段不存在。
+        marked: bool,
         // 下面三项由 Rust 侧按开关填写：开关关闭时留空/false，UI 的 if 条件自然不成立。
         // 所以「新功能默认关闭」不需要在 .slint 里再判一遍标志位。
         meta: string,
@@ -52,6 +115,11 @@ slint::slint! {
         // Ditto 的「Text lines per clip」：1 = 升级前的单行显示。
         // 行高整列统一，滚动定位才算得对（逐行不同高度要累积偏移，不值这个复杂度）。
         in property <int> lines-per-row: 1;
+        // 列表为空时的提示文案（搜索无结果 / 历史为空两种），由 AppWindow 按状态给。
+        in property <string> empty-hint: "";
+        // 多选模式：开着时单击变成「勾选/取消勾选」，双击不再粘贴。
+        // 由 Rust 单向灌入（`App.multi` → refresh），这里只读不写。
+        in property <bool> multi-mode: false;
         // 双击才粘贴。单击**只选中**——这是剪贴板管理器的通用约定
         // （Ditto/CopyQ 都这样）：单击用于浏览和预览，误触不会直接把内容
         // 顶掉用户剪贴板里的东西。
@@ -62,12 +130,17 @@ slint::slint! {
         // 单击（可能按住 Ctrl）：交给 Rust 侧判断是否算「加入粘贴序列」。
         // 之所以只报事件不报修饰键：Slint 1.18 的 TouchArea 不暴露 modifiers。
         callback sequence-click(int);
+        // 多选模式里的单击：勾选/取消勾选这一行。
+        callback mark-toggle(int);
         // 选中项变化要回报给 Rust：预览面板按新选中项取内容。
         callback current-changed(int);
 
         private property <length> row-height: max(56px, 24px + 16px * max(1, root.lines-per-row));
         private property <int> into-view-item: 0;
-        private property <length> into-view-item-y: -root.content-y + root.into-view-item * root.row-height;
+        // content-y 沿用 Flickable 约定：0 = 顶，向下滚为负。所以条目的
+        // 视口 y = content-y + 下标×行高——符号写反会让定位往反方向滚
+        // （右键可视区下半的条目时它会飞出视口顶）。
+        private property <length> into-view-item-y: root.content-y + root.into-view-item * root.row-height;
 
         public function set-current-item(index: int) {
             if (root.model.length == 0) { return; }
@@ -84,18 +157,30 @@ slint::slint! {
 
         VerticalLayout {
             spacing: 0;
+            // 左右各留 8px：卡片不贴着窗体边缘，滚动条也不压在文字上。
+            // 上下**不能**留——下面的滚动定位数学是「下标×行高」，加了内边距
+            // 行位就整体偏了（行间的缝隙改由卡片自己在槽位内缩 2px 出来）。
+            padding-left: 8px;
+            padding-right: 8px;
+            if root.model.length == 0 && root.empty-hint != "" : VerticalLayout {
+                height: 150px;
+                alignment: center;
+                spacing: 10px;
+                Text {
+                    text: "🗂";
+                    font-size: 22px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.empty-hint;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    color: Theme.dim;
+                }
+            }
+            // 一行的槽位：只管行高和命中测试，看得见的卡片画在下面的 card 里。
             for item[index] in root.model : Rectangle {
                 height: root.row-height;
-                clip: true;
-                background: index == root.current-item
-                    ? Palette.selection-background
-                    : (row-hover.has-hover
-                        ? #3d4049
-                        : (item.in-sequence ? #23402c : Palette.alternate-background));
-                // 悬停进/出、键盘上下移动选中都走这个色变，120ms ease-out 滑过去，
-                // 不再是硬切。animate 不写 easing 会退化成线性（发涩），所以钉死。
-                animate background { duration: 120ms; easing: ease-out; }
-
                 row-hover := TouchArea {
                     mouse-cursor: MouseCursor.pointer;
                     // 单击：只选中，不粘贴。
@@ -105,15 +190,23 @@ slint::slint! {
                     // double-clicked 单独回调来做粘贴动作。
                     clicked => {
                         root.set-current-item(index);
-                        // 序列功能要求 Ctrl+单击，但 TouchArea 这一版拿不到
-                        // 修饰键，所以事件照发、由 Rust 侧问 GetAsyncKeyState。
-                        // 没开 paste_sequence 时回调直接 return，行为不变。
-                        root.sequence-click(index);
+                        if (root.multi-mode) {
+                            // 多选模式下单击就是勾选，不再问 Ctrl。
+                            root.mark-toggle(index);
+                        } else {
+                            // 序列功能要求 Ctrl+单击，但 TouchArea 这一版拿不到
+                            // 修饰键，所以事件照发、由 Rust 侧问 GetAsyncKeyState。
+                            // 没开 paste_sequence 时回调直接 return，行为不变。
+                            root.sequence-click(index);
+                        }
                     }
-                    // 双击：粘贴。
+                    // 双击：粘贴。多选模式下不粘贴——Slint 的双击会先派发一次
+                    // clicked（=已经勾选上了），这里再动一次就把勾掉的顶回去了。
                     double-clicked => {
-                        root.set-current-item(index);
-                        root.item-activated(index);
+                        if (!root.multi-mode) {
+                            root.set-current-item(index);
+                            root.item-activated(index);
+                        }
                     }
                     // 右键：先选中（让菜单作用于用户指的那一项），再弹菜单。
                     // .slint 语言侧的枚举成员是小写（Rust API 才是 PascalCase）：
@@ -136,41 +229,110 @@ slint::slint! {
                     }
                 }
 
-                HorizontalLayout {
-                    padding: 6px;
-                    spacing: 8px;
-                    alignment: center;
-                    if item.is-image : Rectangle {
-                        width: 44px;
-                        height: 44px;
-                        clip: true;
-                        Image {
-                            source: item.thumb;
-                            width: 44px;
-                            height: 44px;
-                            image-fit: cover;
-                        }
+                // 可见卡片：在槽位里上下各缩 2px，行与行之间露出窗体底色，
+                // 读起来是一颗颗卡片而不是整片条纹。
+                Rectangle {
+                    y: 2px;
+                    height: parent.height - 4px;
+                    border-radius: 9px;
+                    clip: true;
+                    background: index == root.current-item
+                        ? Palette.selection-background
+                        : (row-hover.has-hover
+                            ? Theme.hover
+                            : (item.in-sequence ? Theme.seq : Theme.alt));
+                    // 悬停进/出、键盘上下移动选中都走这个色变，120ms ease-out 滑过去，
+                    // 不再是硬切。animate 不写 easing 会退化成线性（发涩），所以钉死。
+                    animate background { duration: 120ms; easing: ease-out; }
+
+                    // 选中行的左侧强调条：3px 圆角竖条，Win11 列表的做法。
+                    if index == root.current-item : Rectangle {
+                        x: 0;
+                        y: 6px;
+                        width: 3px;
+                        height: parent.height - 12px;
+                        border-radius: 2px;
+                        background: Palette.accent-background;
                     }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 0;
-                        Text {
-                            text: (item.pinned ? "📌 " : "")
-                                + (item.in-sequence ? "✚ " : "")
-                                + (item.pasted ? "✔ " : "")
-                                + item.label;
-                            vertical-alignment: top;
-                            wrap: word-wrap;
-                            overflow: clip;
-                            color: index == root.current-item ? Palette.selection-foreground : Palette.alternate-foreground;
+
+                    // 勾上的行再描一圈强调色边：多选时一眼能扫出哪几条进了名单，
+                    // 不用新增主题色（左边那条竖条是「光标在这行」，意义不同）。
+                    if item.marked : Rectangle {
+                        border-width: 1px;
+                        border-color: Palette.accent-background;
+                        border-radius: 9px;
+                        background: transparent;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 9px;
+                        alignment: center;
+                        // 多选模式的勾选框顶在最前（图片缩略图往后挪一格）：
+                        // 只在模式开着时占位，关掉后行的起点和以前完全一样。
+                        if root.multi-mode : Rectangle {
+                            width: 18px;
+                            height: 18px;
+                            border-radius: 5px;
+                            border-width: 1px;
+                            border-color: item.marked ? Palette.accent-background : Theme.border;
+                            background: item.marked ? Palette.accent-background : Theme.field;
+                            animate background { duration: 120ms; easing: ease-out; }
+                            Text {
+                                text: item.marked ? "✓" : "";
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: Palette.accent-foreground;
+                            }
                         }
-                        if item.meta != "" : Text {
-                            text: item.meta;
-                            font-size: 0.78rem;
-                            overflow: elide;
-                            // fluent 的 Palette 没有 text-secondary，次要文字
-                            // 用一个固定的灰——菜单/行内信息都是深色主题下的。
-                            color: index == root.current-item ? Palette.selection-foreground : #9aa0a6;
+                        // 行首只有图片放 40×40 缩略图；文本/文件直接顶到左边距。
+                        // 以前给它们也配一枚方片（文本 ¶ / 文件 ▤）求「文字起点对齐」，
+                        // 但那两个符号没人认得，只会被当成某种选中控件。
+                        if item.kind == 1 : Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 7px;
+                            clip: true;
+                            Image {
+                                source: item.thumb;
+                                width: 40px;
+                                height: 40px;
+                                image-fit: cover;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 0;
+                            alignment: center;
+                            Text {
+                                text: item.label;
+                                vertical-alignment: top;
+                                wrap: word-wrap;
+                                overflow: clip;
+                                color: index == root.current-item ? Palette.selection-foreground : Palette.alternate-foreground;
+                            }
+                            if item.meta != "" : Text {
+                                text: item.meta;
+                                font-size: 0.78rem;
+                                overflow: elide;
+                                // fluent 的 Palette 没有 text-secondary，次要文字走
+                                // Theme.dim（主题表里的「次要文字」色）。
+                                color: index == root.current-item ? Palette.selection-foreground : Theme.dim;
+                            }
+                        }
+                        // 状态标记（置顶 / 进序列 / 已粘贴）挪到行尾：以前塞在文字
+                        // 最前面，几面小旗子把内容挤掉半截，还让每行起点不齐。
+                        if item.pinned || item.in-sequence || item.pasted : Text {
+                            text: (item.pinned ? "📌" : "")
+                                + (item.in-sequence ? " ✚" : "")
+                                + (item.pasted ? " ✔" : "");
+                            font-size: 10px;
+                            vertical-alignment: center;
+                            color: index == root.current-item
+                                ? Palette.selection-foreground
+                                : Theme.dim;
                         }
                     }
                 }
@@ -182,13 +344,13 @@ slint::slint! {
     // Rectangle + TouchArea + Text 的样板代码会盖掉真正要读的菜单逻辑。
     component MenuRow inherits Rectangle {
         in property <string> label;
-        in property <color> hover-color: #3d4049;
+        in property <color> hover-color: Theme.hover;
         callback picked();
 
-        height: 26px;
+        height: 28px;
         background: row-hover.has-hover ? root.hover-color : transparent;
         animate background { duration: 90ms; easing: ease-out; }
-        border-radius: 4px;
+        border-radius: 5px;
         row-hover := TouchArea {
             mouse-cursor: MouseCursor.pointer;
             clicked => { root.picked(); }
@@ -198,10 +360,155 @@ slint::slint! {
             padding-right: 6px;
             Text {
                 text: root.label;
-                color: #e8eaed;
+                color: Theme.text;
                 vertical-alignment: center;
                 overflow: elide;
             }
+        }
+    }
+
+    // 圆角搜索框：列表与设置页共用。std 的 TextEdit 外形改不动（背景/圆角
+    // 都是 style 内部画的），要圆角+聚焦描边只能自己包一层：TextInput 在内，
+    // 空态显示占位文字，右侧给一键清空。
+    component SearchField inherits Rectangle {
+        in property <string> placeholder-text: "";
+        in-out property <string> text: "";
+        callback edited();
+
+        // Slint 的窗口显示流程不会自动给任何元素分配键盘焦点（翻过
+        // i-slint-core 1.18.1 的 Window::show 与 winit 后端，没有这条路径），
+        // 呼出面板/打开设置后由 Rust 显式调这里，保证一出现就能打字。
+        public function focus-input() {
+            input.focus();
+        }
+
+        height: 32px;
+        border-radius: 8px;
+        background: Theme.field;
+        border-width: 1px;
+        border-color: input.has-focus ? Palette.accent-background : Theme.border;
+        animate border-color { duration: 120ms; easing: ease-out; }
+        // 窗口级焦点链（窗口刚获得焦点时优先落在搜索框）。
+        forward-focus: input;
+        // 铺在底下的 TouchArea：点到输入框左右的空白也能聚焦。必须声明在
+        // HorizontalLayout 之前——Slint 里后声明的子元素在上层，放后面会把
+        // TextInput 的点击全部吃掉。
+        pad-click := TouchArea {
+            clicked => { input.focus(); }
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 4px;
+            spacing: 6px;
+            Text {
+                text: "🔍";
+                font-size: 11px;
+                color: Theme.dim;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                vertical-alignment: center;
+                font-size: 0.86rem;
+                color: Theme.text;
+                selection-background-color: Palette.selection-background;
+                selection-foreground-color: Palette.selection-foreground;
+                text <=> root.text;
+                edited => { root.edited(); }
+            }
+            if root.text != "" : Rectangle {
+                width: 20px;
+                border-radius: 5px;
+                background: clr.has-hover ? Theme.hover : transparent;
+                animate background { duration: 90ms; easing: ease-out; }
+                clr := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.text = ""; root.edited(); }
+                }
+                Text {
+                    text: "✕";
+                    font-size: 10px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if root.text == "" && input.preedit-text == "" : Text {
+            x: 28px;
+            y: 0;
+            height: parent.height;
+            vertical-alignment: center;
+            text: root.placeholder-text;
+            font-size: 0.86rem;
+            color: Theme.dim;
+            // Text 默认不参与命中测试，点击会穿透到底下的 pad-click 去聚焦输入框。
+        }
+    }
+
+    // 图标按钮（主界面右上角的 ⚙）：std Button 的最小尺寸/底色压不出
+    // 「工具栏小图标」的观感，自己画一个带悬停底色的。
+    component IconButton inherits Rectangle {
+        in property <string> glyph;
+        // 「这是个开关，现在开着」。开启态整块铺强调色，和悬停的灰底一眼分得开，
+        // 且在 9 套主题下都成立（不新增颜色）。
+        in property <bool> active: false;
+        callback clicked();
+
+        width: 30px;
+        height: 30px;
+        border-radius: 7px;
+        background: root.active
+            ? Palette.accent-background
+            : (t-area.has-hover ? Theme.hover : transparent);
+        animate background { duration: 90ms; easing: ease-out; }
+        t-area := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.clicked(); }
+        }
+        Text {
+            text: root.glyph;
+            font-size: 14px;
+            color: root.active
+                ? Palette.accent-foreground
+                : (t-area.has-hover ? Theme.text : Theme.dim);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // 动作条上的一颗按钮（多选条里的「复制选中」「删除选中」）。
+    // 观感和筛选 chips 一致，但它是**动作**不是状态：按下就走，不留点亮态。
+    component ActionChip inherits Rectangle {
+        in property <string> label;
+        in property <color> hover-color: Theme.hover;
+        // 条件没满足（比如一条都没勾却要「合并成一条」）时点亮不起来：
+        // 灰字 + 不吃点击，比点了没反应更好读。
+        in property <bool> enabled: true;
+        // 标签的字数（Slint 的表达式里拿不到 string 长度，只能由调用方数）。
+        // 宽度按它算：CJK 一字约 13px，再加左右各 10px 内边距。不这么写就只能
+        // 所有 chip 钉死同一个宽度，「全选」旁边会空出一大截。
+        in property <int> chars: 4;
+        callback picked();
+
+        width: Math.max(52px, 20px + root.chars * 13px);
+        height: 26px;
+        border-radius: 13px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: root.enabled && action-hover.has-hover ? root.hover-color : Theme.surface;
+        animate background { duration: 120ms; easing: ease-out; }
+        action-hover := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.picked(); }
+        }
+        Text {
+            text: root.label;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: 0.78rem;
+            color: root.enabled ? Theme.text : Theme.dim;
         }
     }
 
@@ -222,6 +529,8 @@ slint::slint! {
         // 功能开关：关掉的项整行不出现。
         in property <bool> can-sequence: false;
         in property <bool> can-special: false;
+        // 「编辑内容」不再受开关管（它是 Ditto/CopyQ 的标配动作），
+        // 这个属性只表示**当前这一条**能不能改：图片没有可编辑的文本。
         in property <bool> can-edit: false;
         in property <bool> can-tags: false;
         in property <bool> can-save-file: false;
@@ -276,14 +585,14 @@ slint::slint! {
         close-policy: close-on-click-outside;
 
         Rectangle {
-            background: #2b2d33;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #4a4d57;
-            border-radius: 6px;
+            border-color: Theme.border;
+            border-radius: 8px;
         }
 
         menu-box := VerticalBox {
-            padding: 4px;
+            padding: 5px;
             spacing: 0;
 
             MenuRow {
@@ -332,7 +641,7 @@ slint::slint! {
             }
             MenuRow {
                 label: "删除";
-                hover-color: #5c2f34;
+                hover-color: Theme.danger;
                 picked => { root.delete-requested(); root.close(); }
             }
         }
@@ -360,14 +669,14 @@ slint::slint! {
         close-policy: close-on-click-outside;
 
         Rectangle {
-            background: #2b2d33;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #4a4d57;
-            border-radius: 6px;
+            border-color: Theme.border;
+            border-radius: 8px;
         }
 
         VerticalBox {
-            padding: 4px;
+            padding: 5px;
             spacing: 0;
             for option[index] in root.options : MenuRow {
                 label: option;
@@ -397,14 +706,14 @@ slint::slint! {
         close-policy: close-on-click-outside;
 
         Rectangle {
-            background: #2b2d33;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #4a4d57;
-            border-radius: 6px;
+            border-color: Theme.border;
+            border-radius: 8px;
         }
 
         VerticalBox {
-            padding: 4px;
+            padding: 5px;
             spacing: 0;
             for option[index] in root.options : MenuRow {
                 label: option;
@@ -421,7 +730,11 @@ slint::slint! {
         in-out property <string> body: "";
         callback committed(string);
         callback cancelled();
+        // Rust 灌完 Theme 后调用，把深浅推给 fluent Palette（见 Theme.apply）。
+        callback apply-theme();
+        apply-theme => { Theme.apply(); }
 
+        background: Theme.bg;
         always-on-top: true;
         title: "snip";
         width: 460px;
@@ -437,9 +750,9 @@ slint::slint! {
                 }
             }
             VerticalBox {
-                padding: 10px;
+                padding: 12px;
                 spacing: 8px;
-                Text { text: root.heading; font-size: 15px; }
+                Text { text: root.heading; font-size: 15px; font-weight: 700; color: Theme.text; }
                 TextEdit {
                     text <=> root.body;
                     wrap: word-wrap;
@@ -455,6 +768,14 @@ slint::slint! {
     }
 
     export component AppWindow inherits Window {
+        // 搜索框的文本。Rust 在「粘贴后清空搜索」时要反向写回 UI（老实现
+        // 只清 Rust 侧的 query，框里还留着旧词，和列表对不上）。
+        in-out property <string> search-text: "";
+        // 深浅主题由 Theme 全局驱动；Rust 灌完色值后调这个回调推 Palette。
+        callback apply-theme();
+        apply-theme => { Theme.apply(); }
+
+        background: Theme.bg;
         in-out property <[ClipEntry]> items: [];
         callback search-changed(string);
         callback activate(int);
@@ -484,7 +805,6 @@ slint::slint! {
         // 右键菜单各行的开关，由 Rust 按设置灌进来。
         in property <bool> can-sequence: false;
         in property <bool> can-special: false;
-        in property <bool> can-edit: false;
         in property <bool> can-tags: false;
         in property <bool> can-save-file: false;
         in property <bool> can-web-search: false;
@@ -506,6 +826,29 @@ slint::slint! {
         callback tag-changed(int);
         in property <[string]> special-options: [];
         in property <int> sequence-count: 0;
+        // 多选（CopyQ 的多选 + Merge）。`can-multi` = 设置里开没开这个能力，
+        // `multi-mode` = 现在是否处于多选状态。两个都由 Rust 单向灌入
+        // （状态留在 Rust，刷新列表时一起推下来，UI 不自己存）。
+        in property <bool> can-multi: false;
+        in property <bool> multi-mode: false;
+        in property <int> marked-count: 0;
+        // 「已选 N 条」整句由 Rust 拼：Slint 的表达式里整数拼不进字符串。
+        in property <string> marked-label: "";
+        callback toggle-multi-mode();
+        callback mark-toggle(int);
+        callback mark-all();
+        callback marked-paste();
+        callback marked-copy();
+        callback marked-merge();
+        callback marked-delete();
+        // 撤销条：文案由 Rust 写（「已删除 3 条」），「撤销」回调回 Rust 反向写回，
+        // 「×」只作废这份快照。不放在顶栏——改动数据的动作，退路跟着动作走。
+        in property <string> undo-text: "";
+        callback undo-triggered();
+        callback undo-dismissed();
+        // 底栏右侧的按键提示。多选模式要说的键和平时不一样，写死在 .slint 里
+        // 会变成「说了不做的事」，所以这条文案由 Rust 按当前模式给。
+        in property <string> key-hint: "↑↓ 选择 · Enter 粘贴 · Esc 收起";
         // 底栏：条数 / 序列 / 待确认删除的提示。
         in property <bool> show-status: false;
         in property <string> status-line: "";
@@ -527,6 +870,10 @@ slint::slint! {
             context-menu.close();
             special-menu.close();
             move-tab-menu.close();
+        }
+        // 显示后把键盘焦点交给搜索框（见 SearchField.focus-input 的说明）。
+        public function focus-search() {
+            search-box.focus-input();
         }
         // 「面板总在最前」是 Window 自带的属性，但它被字面量绑定过就不再生成
         // setter，所以套一层自己的属性再绑回去。
@@ -550,7 +897,9 @@ slint::slint! {
             area-height: root.height;
             can-sequence: root.can-sequence;
             can-special: root.can-special;
-            can-edit: root.can-edit;
+            can-edit: root.context-menu-index >= 0
+                && root.context-menu-index < root.items.length
+                && root.items[root.context-menu-index].kind != 1;
             can-tags: root.can-tags;
             can-note: root.can-note;
             can-move-tab: root.can-move-tab;
@@ -607,25 +956,40 @@ slint::slint! {
         FocusScope {
             capture-key-pressed(event) => {
                 if event.text == Key.Escape {
-                    // 菜单开着时 Esc 只关菜单（逐层退出），否则隐藏整个窗口。
+                    // 菜单开着时 Esc 只关菜单（逐层退出）；退完菜单再退多选模式
+                    // （退出模式会清掉勾选）；都没有才隐藏整个窗口。
                     if (move-tab-menu.is-open) {
                         move-tab-menu.close();
                     } else if (special-menu.is-open) {
                         special-menu.close();
                     } else if (context-menu.is-open) {
                         context-menu.close();
+                    } else if (root.multi-mode) {
+                        root.toggle-multi-mode();
                     } else {
                         root.request-hide();
                     }
                     accept
                 } else if event.text == Key.Return {
                     if (clip-list.current-item < 0) { clip-list.set-current-item(0); }
-                    // 有序列时回车贴整串（Ditto 的 multi-paste），否则贴当前条。
-                    if (root.can-sequence && root.sequence-count > 0) {
+                    // 多选模式里回车贴「勾上的那几条」（按勾选顺序拼）；
+                    // 否则有序列时回车贴整串（Ditto 的 multi-paste），再否则贴当前条。
+                    if (root.multi-mode && root.marked-count > 0) {
+                        root.marked-paste();
+                    } else if (root.can-sequence && root.sequence-count > 0) {
                         root.activate-sequence();
                     } else {
                         root.activate(clip-list.current-item);
                     }
+                    accept
+                } else if root.multi-mode && event.text == Key.Space {
+                    // 空格勾选当前行。放这里而不是给行加复选框控件：多选模式不开时
+                    // 一个键都不多吃，面板仍是「打字就搜索」。
+                    if (clip-list.current-item < 0) { clip-list.set-current-item(0); }
+                    root.mark-toggle(clip-list.current-item);
+                    accept
+                } else if root.multi-mode && event.modifiers.control && event.text == "a" {
+                    root.mark-all();
                     accept
                 } else if event.text == Key.UpArrow {
                     clip-list.set-current-item(clip-list.current-item - 1);
@@ -634,7 +998,12 @@ slint::slint! {
                     clip-list.set-current-item(clip-list.current-item + 1);
                     accept
                 } else if event.text == Key.Delete {
-                    root.delete-selected(clip-list.current-item);
+                    // 多选模式且有勾选 → 删整批；否则维持老行为（删光标那条）。
+                    if (root.multi-mode && root.marked-count > 0) {
+                        root.marked-delete();
+                    } else {
+                        root.delete-selected(clip-list.current-item);
+                    }
                     accept
                 } else if (event.modifiers.control && event.text == "n") {
                     root.new-clip();
@@ -662,23 +1031,59 @@ slint::slint! {
                 }
             }
 
-            VerticalBox {
-                spacing: 4px;
-                padding: 8px;
+            // 通栏三段式：header（搜索 + 设置）→ 贴片行（标签/筛选）→ 列表 → 底栏。
+            // 不用 VerticalBox 加一圈 padding 平铺：那样每段只靠 4px 间距分开，
+            // 读起来是一张没有结构的表。header/footer 用主题的分层色画成色带，
+            // 列表自己带左右内边距、行是圆角卡片，三段各有归属。
+            VerticalLayout {
+                spacing: 0;
 
-                // 标签页（CopyQ 的 Tabs）：点击切换，Ctrl+Tab 循环。
+                // ── 顶部色带：渐变从 surface（靠标题栏那侧）压到 bg，
+                // header 和列表之间是一道过渡而不是一条硬线。
+                Rectangle {
+                    height: 52px;
+                    background: @linear-gradient(180deg, Theme.surface, Theme.bg);
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        search-box := SearchField {
+                            horizontal-stretch: 1;
+                            // 按键提示挪到底栏了，占位文字只说「这里是搜索」。
+                            placeholder-text: "搜索历史…";
+                            text <=> root.search-text;
+                            edited => { root.search-changed(self.text); }
+                        }
+                        // 版本号以前常驻搜索行末尾，现在收进底栏（读数/状态一律下沉）。
+                        // 多选开关挨着设置：它是主界面的一个模式，不是设置页的表单。
+                        if root.can-multi : IconButton {
+                            glyph: "☑";
+                            active: root.multi-mode;
+                            clicked => { root.toggle-multi-mode(); }
+                        }
+                        IconButton {
+                            glyph: "⚙";
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+                }
+
+                // ── 标签页（CopyQ 的 Tabs）：点击切换，Ctrl+Tab 循环。
                 // 每个标签一份独立历史文件，切换不需要重启 snip。
+                // 贴片行的左右内边距和列表卡片对齐（列表 8px + 行内 10px 的视觉列）。
                 if root.show-tabs : HorizontalLayout {
-                    spacing: 4px;
+                    spacing: 6px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 2px;
                     for name[i] in root.tab-names : Rectangle {
-                        height: 22px;
-                        width: name == "" || name == "default" ? 60px : 76px;
-                        border-radius: 6px;
+                        height: 24px;
+                        width: name == "" || name == "default" ? 62px : 78px;
+                        border-radius: 7px;
                         border-width: i == root.tab-index ? 1px : 0px;
                         border-color: Palette.accent-background;
                         background: i == root.tab-index
                             ? Palette.accent-background
-                            : (tab-hover.has-hover ? #3d4049 : Palette.alternate-background);
+                            : (tab-hover.has-hover ? Theme.hover : Theme.surface);
                         animate background { duration: 120ms; easing: ease-out; }
                         animate border-width { duration: 120ms; easing: ease-out; }
                         tab-hover := TouchArea {
@@ -690,6 +1095,7 @@ slint::slint! {
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             overflow: elide;
+                            font-size: 0.78rem;
                             color: i == root.tab-index
                                 ? Palette.accent-foreground
                                 : Palette.alternate-foreground;
@@ -697,39 +1103,22 @@ slint::slint! {
                     }
                 }
 
-                HorizontalBox {
-                    TextEdit {
-                        placeholder-text: "搜索…   双击/Enter 粘贴 · 单击选择 · 右键更多 · 失焦自动关闭 (Alt+V 呼出)";
-                        edited => { root.search-changed(self.text); }
-                    }
-                    Button {
-                        text: "⚙";
-                        preferred-width: 36px;
-                        clicked => { root.open-settings(); }
-                    }
-                    // 常驻版本号：不用窗口标题（标题是找 HWND 的唯一依据，必须固定），
-                    // 放搜索行末尾做暗色小字，不抢注意力。
-                    Text {
-                        text: root.app-version;
-                        font-size: 0.72rem;
-                        color: Palette.alternate-foreground;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // 类型筛选 chips。不用 Button 的选中态：这里要的是「哪个筛选项
-                // 是活的」，自己画更直白，也不用赌 std-widgets 的 API。
+                // 类型筛选 chips（Ditto 的 format filter）。汇总那颗也在这行里，
+                // 不常驻单独一条线：默认就点亮「全部」，筛选时点回去。
                 if root.show-filter : HorizontalLayout {
                     spacing: 6px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 2px;
                     for kind[index] in ["全部", "文本", "图片", "文件"] : Rectangle {
-                        height: 22px;
-                        width: 54px;
-                        border-radius: 11px;
+                        height: 24px;
+                        width: 56px;
+                        border-radius: 12px;
                         border-width: index == root.filter-kind ? 1px : 0px;
                         border-color: Palette.accent-background;
                         background: index == root.filter-kind
                             ? Palette.accent-background
-                            : (chip-hover.has-hover ? #3d4049 : Palette.alternate-background);
+                            : (chip-hover.has-hover ? Theme.hover : Theme.surface);
                         animate background { duration: 120ms; easing: ease-out; }
                         animate border-width { duration: 120ms; easing: ease-out; }
                         chip-hover := TouchArea {
@@ -740,6 +1129,7 @@ slint::slint! {
                             text: kind;
                             horizontal-alignment: center;
                             vertical-alignment: center;
+                            font-size: 0.78rem;
                             color: index == root.filter-kind
                                 ? Palette.accent-foreground
                                 : Palette.alternate-foreground;
@@ -751,15 +1141,18 @@ slint::slint! {
                 // 标签可能很多，这行允许横向溢出后裁掉：默认关闭的功能，够用即可。
                 if root.show-tag-filter : HorizontalLayout {
                     spacing: 6px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 2px;
                     for tag[index] in root.tag-options : Rectangle {
-                        height: 22px;
-                        width: 72px;
-                        border-radius: 11px;
+                        height: 24px;
+                        width: 76px;
+                        border-radius: 12px;
                         border-width: index == root.tag-index ? 1px : 0px;
                         border-color: Palette.accent-background;
                         background: index == root.tag-index
                             ? Palette.accent-background
-                            : (tag-hover.has-hover ? #3d4049 : Palette.alternate-background);
+                            : (tag-hover.has-hover ? Theme.hover : Theme.surface);
                         animate background { duration: 120ms; easing: ease-out; }
                         animate border-width { duration: 120ms; easing: ease-out; }
                         tag-hover := TouchArea {
@@ -771,6 +1164,7 @@ slint::slint! {
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             overflow: elide;
+                            font-size: 0.78rem;
                             color: index == root.tag-index
                                 ? Palette.accent-foreground
                                 : Palette.alternate-foreground;
@@ -778,12 +1172,21 @@ slint::slint! {
                     }
                 }
 
+                // 列表吃掉剩余高度；上下各一条 4px 缝隙，卡片不会顶到色带和底栏。
+                Rectangle { height: 4px; }
+
                 clip-list := ClipList {
+                    vertical-stretch: 1;
                     model: root.items;
                     lines-per-row: root.lines-per-row;
+                    multi-mode: root.multi-mode;
+                    empty-hint: root.search-text != ""
+                        ? "没有匹配的条目，换个词试试"
+                        : "剪贴板历史还是空的\n\n去别处复制点内容，再按呼出热键打开这里";
                     current-item <=> root.selected-index;
                     item-activated(index) => { root.activate(index); }
                     sequence-click(index) => { root.ctrl-click-sequence(index); }
+                    mark-toggle(index) => { root.mark-toggle(index); }
                     current-changed(index) => { root.selection-changed(index); }
                     // 右键：先记下坐标和目标下标，再 show()——菜单的 x/y 是
                     // show() 时才求值的绑定，所以这两行必须在 show 之前。
@@ -795,32 +1198,214 @@ slint::slint! {
                     }
                 }
 
-                if root.show-preview : Rectangle {
-                    height: 96px;
-                    clip: true;
-                    border-width: 1px;
-                    border-color: #4a4d57;
-                    // TextEdit 自带换行与滚动，比 ScrollView+Text 手搓宽度省事，
-                    // 也不会碰到 viewport-width 的弃用告警。
-                    TextEdit {
-                        read-only: true;
-                        text: root.preview-text;
+                // 多选的动条：只在模式开着时出现（`if` 在 Slint 里真的不占高度，
+                // 关掉多选面板和以前一样高）。动条不塞顶栏——顶栏是搜索和设置，
+                // 这一排动作的对象是「勾上的这几条」，就该贴着列表。
+                if root.multi-mode : Rectangle {
+                    height: 34px;
+                    Rectangle {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        y: 2px;
+                        height: parent.height - 4px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            spacing: 6px;
+                            alignment: center;
+                            Text {
+                                text: root.marked-label;
+                                font-size: 0.78rem;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
+                            ActionChip {
+                                label: "复制选中";
+                                chars: 4;
+                                enabled: root.marked-count >= 1;
+                                picked => { root.marked-copy(); }
+                            }
+                            ActionChip {
+                                label: "合并成一条";
+                                chars: 5;
+                                enabled: root.marked-count >= 2;
+                                picked => { root.marked-merge(); }
+                            }
+                            ActionChip {
+                                label: "删除选中";
+                                chars: 4;
+                                hover-color: Theme.danger;
+                                enabled: root.marked-count >= 1;
+                                picked => { root.marked-delete(); }
+                            }
+                            ActionChip {
+                                label: "全选";
+                                chars: 2;
+                                picked => { root.mark-all(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ActionChip {
+                                label: "退出多选";
+                                chars: 4;
+                                picked => { root.toggle-multi-mode(); }
+                            }
+                        }
                     }
                 }
 
-                if root.show-status : Text {
-                    text: root.status-line;
-                    font-size: 0.8rem;
-                    horizontal-alignment: right;
+                // 撤销条：只有攒着一份可逆的动作时才出现。文字就是这次动作的反面
+                // 描述（「已删除 3 条」），点「撤销」由 Rust 反向写回存储。
+                if root.undo-text != "" : Rectangle {
+                    height: 32px;
+                    Rectangle {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        y: 2px;
+                        height: parent.height - 4px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Palette.accent-background;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 6px;
+                            spacing: 8px;
+                            alignment: center;
+                            Text {
+                                text: root.undo-text;
+                                font-size: 0.78rem;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ActionChip {
+                                label: "撤销";
+                                chars: 2;
+                                picked => { root.undo-triggered(); }
+                            }
+                            IconButton {
+                                glyph: "×";
+                                clicked => { root.undo-dismissed(); }
+                            }
+                        }
+                    }
+                }
+
+                // 预览（选中条目的全文）：和列表卡片同一列宽，左右各缩 8px。
+                if root.show-preview : Rectangle {
+                    height: 104px;
+                    Rectangle {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        y: 2px;
+                        height: parent.height - 4px;
+                        clip: true;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 10px;
+                        background: Theme.surface;
+                        // TextEdit 自带换行与滚动，比 ScrollView+Text 手搓宽度省事，
+                        // 也不会碰到 viewport-width 的弃用告警。
+                        TextEdit {
+                            x: 8px;
+                            y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            read-only: true;
+                            text: root.preview-text;
+                        }
+                    }
+                }
+
+                Rectangle { height: 4px; }
+
+                // ── 底栏：常驻色带。读数/状态靠左，按键提示与版本号靠右。
+                // 这些字以前散在搜索框占位符里、列表下面（还带着「出现/不出现」
+                // 两种形态），收进底部一条固定位置后，眼睛只用往下找。
+                Rectangle {
+                    height: 26px;
+                    background: @linear-gradient(180deg, Theme.bg, Theme.surface);
+                    Rectangle {
+                        height: 1px;
+                        width: parent.width;
+                        background: Theme.border;
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        if root.show-status : Text {
+                            text: root.status-line;
+                            font-size: 0.72rem;
+                            color: Theme.dim;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.key-hint;
+                            font-size: 0.72rem;
+                            color: Theme.dim;
+                            vertical-alignment: center;
+                        }
+                        // 版本号不能写进窗口标题（标题是找 HWND 的唯一依据，必须固定）。
+                        Text {
+                            text: root.app-version;
+                            font-size: 0.68rem;
+                            color: Theme.dim;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
         }
     }
 
+    // 设置页的一张卡片：顶替 std GroupBox（它自带的一圈灰底在自绘主题下
+    // 压不出质感，也没法参与搜索过滤）。标题 + @children；搜索时按
+    // card-matched 整卡显隐，match-index 对应 main.rs 里 SETTING_CARD_KEYS
+    // 的下标，两边顺序必须一一对应（测试 setting_search_index_is_consistent 钉住）。
+    component Card inherits Rectangle {
+        in property <string> title;
+        in property <int> match-index: -1;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 10px;
+        visible: !SettingsUi.searching
+            || (root.match-index >= 0
+                && root.match-index < SettingsUi.card-matched.length
+                && SettingsUi.card-matched[root.match-index]);
+        VerticalLayout {
+            padding: 12px;
+            padding-top: 10px;
+            spacing: 8px;
+            if root.title != "" : Text {
+                text: root.title;
+                font-size: 0.8rem;
+                font-weight: 700;
+                color: Theme.dim;
+            }
+            @children
+        }
+    }
+
+    // 卡片里 GridLayout 左列的设置项名称：靠 horizontal-stretch 把控件列
+    // 顶到卡片右侧，形成「标签左、控件右」的两栏排版。
+    component RowLabel inherits Text {
+        color: Theme.text;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+
     export component SettingsWindow inherits Window {
         // 总闸：关掉时运行期一律改用「全默认」的 Settings（见 Config::active）。
         in-out property <bool> enabled: false;
-        in-out property <int> tab-index: 0;
 
         // 常规
         in-out property <int> max-entries: 1000;
@@ -872,10 +1457,10 @@ slint::slint! {
         in-out property <string> capture-hotkey: "";
 
         // 条目组织
-        in-out property <bool> edit-clips: false;
         in-out property <bool> tags-enabled: false;
         in-out property <bool> new-clip: false;
         in-out property <bool> confirm-delete: false;
+        in-out property <bool> multi-select: false;
         in-out property <bool> save-clip-file: false;
         in-out property <bool> web-search: false;
         in-out property <int> tray-clip-count: 0;
@@ -896,6 +1481,25 @@ slint::slint! {
         in property <string> data-dir-text: "";
         in property <string> stats-text: "";
 
+        // 侧边导航（CopyQ 偏好窗的左列）。顺序 = SettingsUi.page 的取值，
+        // 也 = main.rs 里 SETTING_PAGE_KEYS 的下标。
+        in property <[NavPage]> nav-pages: [
+            { icon: "🎚", name: "常规" },
+            { icon: "📥", name: "捕获" },
+            { icon: "👁", name: "显示与搜索" },
+            { icon: "📋", name: "粘贴" },
+            { icon: "⌨", name: "快捷键" },
+            { icon: "🏷", name: "条目" },
+            { icon: "🎨", name: "外观" },
+            { icon: "🗂", name: "标签与命令" },
+            { icon: "💾", name: "数据" },
+        ];
+        // 外观页的主题选择块：Rust 把每套主题的缩略配色灌进来。
+        in property <[ThemeSwatch]> theme-swatches: [];
+        in-out property <int> theme-id: 0;
+        // 设置搜索框的文本镜像：重开窗口时 Rust 清空它（顺带复位过滤态）。
+        in-out property <string> settings-filter: "";
+
         callback applied();
         callback close-settings();
         callback clear-unpinned();
@@ -904,285 +1508,542 @@ slint::slint! {
         callback export-history();
         callback import-history();
         callback prune-expired();
+        // 搜索框输入：子串匹配放 Rust 做（.slint 没有子串判断，也没法单测），
+        // 命中结果推进 SettingsUi 全局。
+        callback filter-changed(string);
+        // 点侧边导航换页后让 Rust 重算「当前页有没有命中的卡片」（提示条用）。
+        callback page-changed(int);
+        // 点主题块：立即生效并落盘，不等「应用」按钮。
+        callback theme-picked(int);
+        // Rust 灌完 Theme 色值后调用，把深浅推给 fluent Palette。
+        callback apply-theme();
+        apply-theme => { Theme.apply(); }
+        // 打开设置窗后把键盘焦点交给搜索框。
+        public function focus-search() {
+            settings-search.focus-input();
+        }
 
+        background: Theme.bg;
         always-on-top: true;
         title: "snip 设置";
-        width: 580px;
-        height: 620px;
+        width: 680px;
+        height: 560px;
 
-        VerticalBox {
-            padding: 12px;
-            spacing: 8px;
+        VerticalLayout {
+            spacing: 0;
 
-            Text { text: "设置"; font-size: 18px; }
-
-            GroupBox {
-                title: "Ditto 功能集";
-                CheckBox {
-                    text: "启用下列新功能（默认全关；不勾时 snip 与升级前行为完全一致）";
-                    checked <=> root.enabled;
+            // 顶栏：标题 + 设置搜索（学 VS Code：设置项多了以后，搜索比记住
+            // 在哪一页快得多；CopyQ 的偏好窗也是侧边导航 + 少量页）。
+            VerticalLayout {
+                padding: 12px;
+                padding-bottom: 10px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "snip 设置";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: "其余改动点「应用」生效，主题即时生效";
+                        font-size: 0.72rem;
+                        color: Theme.dim;
+                        vertical-alignment: center;
+                    }
+                }
+                settings-search := SearchField {
+                    placeholder-text: "搜索设置… 试试「正则」「热键」「主题」";
+                    text <=> root.settings-filter;
+                    edited => { root.filter-changed(self.text); }
                 }
             }
 
-            TabWidget {
-                current-index <=> root.tab-index;
+            HorizontalLayout {
+                spacing: 0;
                 vertical-stretch: 1;
 
-                Tab {
-                    title: "常规";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "面板";
-                            GridLayout {
-                                Row { Text { text: "历史保留上限 (条)"; } SpinBox { value <=> root.max-entries; minimum: 50; maximum: 10000; } }
-                                Row { Text { text: "面板宽度 (0 = 默认 480)"; } SpinBox { value <=> root.panel-width; minimum: 0; maximum: 2400; } }
-                                Row { Text { text: "面板高度 (0 = 默认 360)"; } SpinBox { value <=> root.panel-height; minimum: 0; maximum: 2400; } }
-                                Row { Text { text: "面板出现在鼠标指针处"; } CheckBox { checked <=> root.show-at-cursor; } }
-                                Row { Text { text: "面板总在最前"; } CheckBox { checked <=> root.keep-on-top; } }
-                                Row { Text { text: "失焦自动收起面板"; } CheckBox { checked <=> root.hide-on-blur; } }
+                // 侧边导航：图标 + 名称，点击换页（页码在 SettingsUi.page）。
+                // 搜索时只显示命中的页（命中结果由 Rust 算好推进 nav-matched）。
+                Rectangle {
+                    width: 148px;
+                    VerticalLayout {
+                        padding: 4px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 2px;
+                        for nav[i] in root.nav-pages : Rectangle {
+                            visible: !SettingsUi.searching
+                                || (i < SettingsUi.nav-matched.length && SettingsUi.nav-matched[i]);
+                            height: 34px;
+                            border-radius: 7px;
+                            background: SettingsUi.page == i
+                                ? Theme.hover
+                                : (nv.has-hover ? Theme.alt : transparent);
+                            animate background { duration: 100ms; easing: ease-out; }
+                            nv := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    SettingsUi.page = i;
+                                    root.page-changed(i);
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 3px;
+                                    height: 16px;
+                                    border-radius: 2px;
+                                    background: Palette.accent-background;
+                                    visible: SettingsUi.page == i;
+                                }
+                                Text {
+                                    text: nav.icon;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: nav.name;
+                                    font-size: 0.84rem;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
                             }
                         }
-                        GroupBox {
-                            title: "启动";
-                            GridLayout {
-                                Row { Text { text: "开机自动启动"; } CheckBox { checked <=> root.startup; } }
-                            }
+                        if SettingsUi.searching && !SettingsUi.any-match : Text {
+                            text: "无匹配的设置";
+                            font-size: 0.78rem;
+                            color: Theme.dim;
+                            horizontal-alignment: center;
                         }
+                        Rectangle { vertical-stretch: 1; }
                     }
                 }
+                // 导航与内容之间的分隔线
+                Rectangle { width: 1px; background: Theme.border; }
 
-                Tab {
-                    title: "捕获";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "记录范围";
-                            GridLayout {
-                                Row { Text { text: "存储图片 (更占空间)"; } CheckBox { checked <=> root.store-images; } }
-                                Row { Text { text: "记录复制的文件列表"; } CheckBox { checked <=> root.store-files; } }
-                                Row { Text { text: "允许重复条目"; } CheckBox { checked <=> root.keep-duplicates; } }
-                                Row { Text { text: "允许连续重复"; } CheckBox { checked <=> root.keep-back-to-back; } }
-                                Row { Text { text: "单条上限 (KB, 0 = 不限)"; } SpinBox { value <=> root.max-clip-kb; minimum: 0; maximum: 100000; } }
-                                Row { Text { text: "闲置过期 (天, 0 = 不过期)"; } SpinBox { value <=> root.expire-days; minimum: 0; maximum: 3650; } }
-                                Row { Text { text: "忽略快于 (毫秒, 0 = 关)"; } SpinBox { value <=> root.debounce-ms; minimum: 0; maximum: 5000; } }
-                            }
-                        }
-                        GroupBox {
-                            title: "忽略名单（每行一条）";
-                            VerticalBox {
-                                spacing: 3px;
-                                Text { text: "不记录这些程序（进程名或窗口标题关键词）"; font-size: 0.8rem; }
-                                TextEdit { text <=> root.exclude-apps; wrap: no-wrap; preferred-height: 42px; }
-                                Text { text: "只记录这些程序（非空时优先于上一项）"; font-size: 0.8rem; }
-                                TextEdit { text <=> root.include-apps; wrap: no-wrap; preferred-height: 42px; }
-                                Text { text: "内容命中就不记录（正则写错自动退化成子串）"; font-size: 0.8rem; }
-                                TextEdit { text <=> root.ignore-patterns; wrap: no-wrap; preferred-height: 42px; }
-                            }
-                        }
-                        GroupBox {
-                            title: "复制后执行";
-                            VerticalBox {
-                                spacing: 3px;
-                                Text { text: "命令行，{} 换成写着条目内容的临时文件路径（空 = 关）。会拉起外部程序，只填自己写的脚本。"; font-size: 0.78rem; wrap: word-wrap; }
-                                TextEdit { text <=> root.on-copy-command; wrap: no-wrap; preferred-height: 34px; }
-                            }
-                        }
-                    }
-                }
+                // 内容区：按页码只实例化当前页的卡片（if 条件里的元素是真的
+                // 不参与布局），搜索命中没到的卡由 Card 自己的 visible 隐藏。
+                ScrollView {
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-right: 14px;
+                        spacing: 10px;
 
-                Tab {
-                    title: "显示与搜索";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "搜索";
-                            GridLayout {
-                                Row { Text { text: "搜索按正则匹配"; } CheckBox { checked <=> root.search-regex; } }
-                                Row { Text { text: "改成前缀匹配（默认包含）"; } CheckBox { checked <=> root.search-prefix; } }
-                                Row { Text { text: "粘贴后保留搜索词"; } CheckBox { checked <=> root.keep-search-after-paste; } }
+                        if SettingsUi.page == 0 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "功能总开关";
+                                match-index: 0;
+                                CheckBox {
+                                    text: "启用下列新功能（默认全关；不勾时 snip 与升级前行为完全一致）";
+                                    checked <=> root.enabled;
+                                }
                             }
-                        }
-                        GroupBox {
-                            title: "列表";
-                            GridLayout {
-                                Row { Text { text: "每行显示几行内容"; } SpinBox { value <=> root.clip-lines; minimum: 1; maximum: 8; } }
-                                Row { Text { text: "行内显示来源与时间"; } CheckBox { checked <=> root.show-meta; } }
-                                Row { Text { text: "已粘贴过的条目加标记"; } CheckBox { checked <=> root.show-paste-mark; } }
-                                Row { Text { text: "显示类型筛选 chips"; } CheckBox { checked <=> root.type-filter; } }
-                                Row { Text { text: "底部预览选中内容"; } CheckBox { checked <=> root.preview-pane; } }
-                                Row { Text { text: "右键菜单加「特殊粘贴」"; } CheckBox { checked <=> root.special-paste; } }
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "粘贴";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "投递方式";
-                            GridLayout {
-                                Row { Text { text: "只写剪贴板，不模拟 Ctrl+V"; } CheckBox { checked <=> root.copy-only; } }
-                                Row { Text { text: "逐字符打字出去（走键盘，不占剪贴板）"; } CheckBox { checked <=> root.type-paste; } }
-                                Row { Text { text: "粘贴后补一次回车"; } CheckBox { checked <=> root.send-enter; } }
-                                Row { Text { text: "粘贴后恢复原剪贴板内容"; } CheckBox { checked <=> root.restore-clipboard; } }
-                                Row { Text { text: "发键前等待 (毫秒)"; } SpinBox { value <=> root.paste-delay-ms; minimum: 0; maximum: 2000; } }
-                            }
-                        }
-                        GroupBox {
-                            title: "序列与排序";
-                            GridLayout {
-                                Row { Text { text: "Ctrl+单击加入多选序列"; } CheckBox { checked <=> root.paste-sequence; } }
-                                Row { Text { text: "粘贴后移到最前"; } CheckBox { checked <=> root.move-to-top-on-paste; } }
-                                Row { Text { text: "序列分隔符"; } TextEdit { text <=> root.sequence-separator; } }
-                            }
-                        }
-                        Text { text: "「特殊粘贴」（大小写 / 路径 / 当前时间 / GUID 等 15 种变换）在「显示与搜索」页开关，开了之后出现在列表的右键菜单里。"; font-size: 0.78rem; wrap: word-wrap; }
-                    }
-                }
-
-                Tab {
-                    title: "快捷键";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "全局热键";
-                            GridLayout {
-                                Row { Text { text: "显示/隐藏主窗口"; } ComboBox { model: root.hotkey-options; current-index <=> root.hotkey-index; } }
-                                Row { Text { text: "Ctrl+Alt+1..9 直贴前 9 条"; } CheckBox { checked <=> root.slot-hotkeys; } }
-                            }
-                        }
-                        GroupBox {
-                            title: "抓取当前选区";
-                            VerticalBox {
-                                spacing: 3px;
-                                Text { text: "写一个全局热键（如 Ctrl+Shift+C），空 = 关。按下会替你向原窗口补发一次 Ctrl+C，再把结果记进历史。"; font-size: 0.78rem; wrap: word-wrap; }
-                                TextEdit { text <=> root.capture-hotkey; wrap: no-wrap; }
-                            }
-                        }
-                        GroupBox {
-                            title: "面板内按键";
-                            GridLayout {
-                                Row { Text { text: "选择条目"; } Text { text: "单击 / ↑↓"; } }
-                                Row { Text { text: "粘贴选中"; } Text { text: "双击 / Enter"; } }
-                                Row { Text { text: "多选序列"; } Text { text: "Ctrl+单击，Enter 一次贴完"; } }
-                                Row { Text { text: "编辑选中内容"; } Text { text: "F2 / 右键菜单"; } }
-                                Row { Text { text: "新建文本片段"; } Text { text: "Ctrl+N / 托盘菜单"; } }
-                                Row { Text { text: "删除选中"; } Text { text: "Delete / 右键菜单"; } }
-                                Row { Text { text: "关闭面板"; } Text { text: "Esc / 点击面板外（可关）"; } }
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "条目";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "组织";
-                            GridLayout {
-                                Row { Text { text: "允许编辑条目内容"; } CheckBox { checked <=> root.edit-clips; } }
-                                Row { Text { text: "启用标签（右键设置标签）"; } CheckBox { checked <=> root.tags-enabled; } }
-                                Row { Text { text: "提供新建文本片段"; } CheckBox { checked <=> root.new-clip; } }
-                                Row { Text { text: "删除要按两次确认"; } CheckBox { checked <=> root.confirm-delete; } }
-                                Row { Text { text: "右键另存为文件"; } CheckBox { checked <=> root.save-clip-file; } }
-                                Row { Text { text: "右键用默认浏览器搜索"; } CheckBox { checked <=> root.web-search; } }
-                                Row { Text { text: "托盘菜单列出几条历史 (0 = 关)"; } SpinBox { value <=> root.tray-clip-count; minimum: 0; maximum: 15; } }
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "标签与命令";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "多标签历史 (CopyQ Tabs)";
-                            VerticalBox {
-                                spacing: 4px;
-                                CheckBox { text: "启用多标签历史（每个标签一份独立文件）"; checked <=> root.tabs-enabled; }
-                                Text { text: "标签名，一行一个（第一行留空 = 全部）。Ctrl+Tab 循环、Ctrl+1..9 直达。"; font-size: 0.78rem; wrap: word-wrap; }
-                                TextEdit { text <=> root.tabs-text; wrap: word-wrap; }
-                            }
-                        }
-                        GroupBox {
-                            title: "附注 / 视图隐藏";
-                            VerticalBox {
-                                spacing: 4px;
-                                CheckBox { text: "允许给条目写附注（右键「写附注」）"; checked <=> root.notes-enabled; }
-                                Text { text: "视图隐藏正则（命中的条目只是这一屏不显示，照旧记录和存储）"; font-size: 0.78rem; wrap: word-wrap; }
-                                TextEdit { text <=> root.hide-pattern; wrap: no-wrap; }
-                            }
-                        }
-                        GroupBox {
-                            title: "自动命令 (CopyQ Commands)";
-                            VerticalBox {
-                                spacing: 4px;
-                                Text { text: "每行一条：名称|匹配正则|命令|旗标。命令里的 {} 换成临时文件路径。旗标留空=自动执行，manual=只手动跑，remove=跑完不入库（可写 manual,remove）。# 开头是注释。"; font-size: 0.75rem; wrap: word-wrap; }
-                                TextEdit { text <=> root.commands-text; wrap: word-wrap; }
-                            }
-                        }
-                        GroupBox {
-                            title: "隐私与控制";
-                            GridLayout {
-                                Row { Text { text: "跳过被标记为私有的剪贴板（Chrome/1Password）"; } CheckBox { checked <=> root.skip-excluded-formats; } }
-                                Row { Text { text: "历史文件静态加密（DPAPI，绑定当前 Windows 用户）"; } CheckBox { checked <=> root.encrypt-history; } }
-                                Row { Text { text: "允许 snip.exe 控制常驻实例（命令行控制）"; } CheckBox { checked <=> root.cli-control; } }
-                            }
-                        }
-                    }
-                }
-
-                Tab {
-                    title: "数据";
-                    VerticalBox {
-                        spacing: 8px;
-                        GroupBox {
-                            title: "位置（改动要重启 snip 才生效）";
-                            VerticalBox {
-                                spacing: 4px;
+                            Card {
+                                title: "面板";
+                                match-index: 1;
                                 GridLayout {
-                                    Row { Text { text: "便携模式（数据放 exe 旁 snip-data）"; } CheckBox { checked <=> root.portable; } }
-                                    Row { Text { text: "独立历史档位 (default = 共用)"; } TextEdit { text <=> root.profile; wrap: no-wrap; } }
+                                    spacing: 8px;
+                                    Row {
+                                        RowLabel { text: "历史保留上限 (条)"; }
+                                        SpinBox { value <=> root.max-entries; minimum: 50; maximum: 10000; }
+                                    }
+                                    Row {
+                                        RowLabel { text: "面板宽度 (0 = 默认 480)"; }
+                                        SpinBox { value <=> root.panel-width; minimum: 0; maximum: 2400; }
+                                    }
+                                    Row {
+                                        RowLabel { text: "面板高度 (0 = 默认 360)"; }
+                                        SpinBox { value <=> root.panel-height; minimum: 0; maximum: 2400; }
+                                    }
+                                    Row {
+                                        RowLabel { text: "面板出现在鼠标指针处"; }
+                                        CheckBox { checked <=> root.show-at-cursor; }
+                                    }
+                                    Row {
+                                        RowLabel { text: "面板总在最前"; }
+                                        CheckBox { checked <=> root.keep-on-top; }
+                                    }
+                                    Row {
+                                        RowLabel { text: "失焦自动收起面板"; }
+                                        CheckBox { checked <=> root.hide-on-blur; }
+                                    }
                                 }
-                                Text { text: root.data-dir-text; font-size: 0.78rem; wrap: word-wrap; }
+                            }
+                            Card {
+                                title: "启动";
+                                match-index: 2;
+                                CheckBox { text: "开机自动启动"; checked <=> root.startup; }
                             }
                         }
-                        GroupBox {
-                            title: "维护";
-                            VerticalBox {
-                                spacing: 4px;
-                                HorizontalLayout {
-                                    Button { text: "清空未置顶"; clicked => { root.clear-unpinned(); } }
-                                    Button { text: "清理过期"; clicked => { root.prune-expired(); } }
-                                    Button { text: "打开数据目录"; clicked => { root.open-data-dir(); } }
+
+                        if SettingsUi.page == 1 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "记录范围";
+                                match-index: 3;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "存储图片 (更占空间)"; } CheckBox { checked <=> root.store-images; } }
+                                    Row { RowLabel { text: "记录复制的文件列表"; } CheckBox { checked <=> root.store-files; } }
+                                    Row { RowLabel { text: "允许重复条目"; } CheckBox { checked <=> root.keep-duplicates; } }
+                                    Row { RowLabel { text: "允许连续重复"; } CheckBox { checked <=> root.keep-back-to-back; } }
+                                    Row { RowLabel { text: "单条上限 (KB, 0 = 不限)"; } SpinBox { value <=> root.max-clip-kb; minimum: 0; maximum: 100000; } }
+                                    Row { RowLabel { text: "闲置过期 (天, 0 = 不过期)"; } SpinBox { value <=> root.expire-days; minimum: 0; maximum: 3650; } }
+                                    Row { RowLabel { text: "忽略快于 (毫秒, 0 = 关)"; } SpinBox { value <=> root.debounce-ms; minimum: 0; maximum: 5000; } }
                                 }
-                                HorizontalLayout {
-                                    Button { text: "立即备份"; clicked => { root.backup-now(); } }
-                                    Button { text: "导出历史"; clicked => { root.export-history(); } }
-                                    Button { text: "导入 import.json"; clicked => { root.import-history(); } }
+                            }
+                            Card {
+                                title: "忽略名单（每行一条）";
+                                match-index: 4;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "不记录这些程序（进程名或窗口标题关键词）"; font-size: 0.8rem; color: Theme.dim; }
+                                    TextEdit { text <=> root.exclude-apps; wrap: no-wrap; preferred-height: 42px; }
+                                    Text { text: "只记录这些程序（非空时优先于上一项）"; font-size: 0.8rem; color: Theme.dim; }
+                                    TextEdit { text <=> root.include-apps; wrap: no-wrap; preferred-height: 42px; }
+                                    Text { text: "内容命中就不记录（正则写错自动退化成子串）"; font-size: 0.8rem; color: Theme.dim; }
+                                    TextEdit { text <=> root.ignore-patterns; wrap: no-wrap; preferred-height: 42px; }
                                 }
-                                Text { text: "导入读的是数据目录里的 import.json（先把文件放进去再点）；导出写出 history-export.json。"; font-size: 0.78rem; wrap: word-wrap; }
+                            }
+                            Card {
+                                title: "复制后执行";
+                                match-index: 5;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "命令行，{} 换成写着条目内容的临时文件路径（空 = 关）。会拉起外部程序，只填自己写的脚本。"; font-size: 0.78rem; color: Theme.dim; wrap: word-wrap; }
+                                    TextEdit { text <=> root.on-copy-command; wrap: no-wrap; preferred-height: 34px; }
+                                }
+                            }
+                        }
+
+                        if SettingsUi.page == 2 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "搜索";
+                                match-index: 6;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "搜索按正则匹配"; } CheckBox { checked <=> root.search-regex; } }
+                                    Row { RowLabel { text: "改成前缀匹配（默认包含）"; } CheckBox { checked <=> root.search-prefix; } }
+                                    Row { RowLabel { text: "粘贴后保留搜索词"; } CheckBox { checked <=> root.keep-search-after-paste; } }
+                                }
+                            }
+                            Card {
+                                title: "列表";
+                                match-index: 7;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "每行显示几行内容"; } SpinBox { value <=> root.clip-lines; minimum: 1; maximum: 8; } }
+                                    Row { RowLabel { text: "行内显示来源与时间"; } CheckBox { checked <=> root.show-meta; } }
+                                    Row { RowLabel { text: "已粘贴过的条目加标记"; } CheckBox { checked <=> root.show-paste-mark; } }
+                                    Row { RowLabel { text: "显示类型筛选 chips"; } CheckBox { checked <=> root.type-filter; } }
+                                    Row { RowLabel { text: "底部预览选中内容"; } CheckBox { checked <=> root.preview-pane; } }
+                                    Row { RowLabel { text: "右键菜单加「特殊粘贴」"; } CheckBox { checked <=> root.special-paste; } }
+                                }
+                            }
+                        }
+
+                        if SettingsUi.page == 3 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "投递方式";
+                                match-index: 8;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "只写剪贴板，不模拟 Ctrl+V"; } CheckBox { checked <=> root.copy-only; } }
+                                    Row { RowLabel { text: "逐字符打字出去（走键盘，不占剪贴板）"; } CheckBox { checked <=> root.type-paste; } }
+                                    Row { RowLabel { text: "粘贴后补一次回车"; } CheckBox { checked <=> root.send-enter; } }
+                                    Row { RowLabel { text: "粘贴后恢复原剪贴板内容"; } CheckBox { checked <=> root.restore-clipboard; } }
+                                    Row { RowLabel { text: "发键前等待 (毫秒)"; } SpinBox { value <=> root.paste-delay-ms; minimum: 0; maximum: 2000; } }
+                                }
+                            }
+                            Card {
+                                title: "序列与排序";
+                                match-index: 9;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "Ctrl+单击加入多选序列"; } CheckBox { checked <=> root.paste-sequence; } }
+                                    Row { RowLabel { text: "粘贴后移到最前"; } CheckBox { checked <=> root.move-to-top-on-paste; } }
+                                    Row {
+                                        RowLabel { text: "序列分隔符"; }
+                                        TextEdit { text <=> root.sequence-separator; wrap: no-wrap; preferred-height: 28px; }
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "「特殊粘贴」（大小写 / 路径 / 当前时间 / GUID 等 15 种变换）在「显示与搜索」页开关，开了之后出现在列表的右键菜单里。";
+                                font-size: 0.78rem;
+                                color: Theme.dim;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if SettingsUi.page == 4 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "全局热键";
+                                match-index: 10;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row {
+                                        RowLabel { text: "显示/隐藏主窗口"; }
+                                        ComboBox { model: root.hotkey-options; current-index <=> root.hotkey-index; }
+                                    }
+                                    Row { RowLabel { text: "Ctrl+Alt+1..9 直贴前 9 条"; } CheckBox { checked <=> root.slot-hotkeys; } }
+                                }
+                            }
+                            Card {
+                                title: "抓取当前选区";
+                                match-index: 11;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "写一个全局热键（如 Ctrl+Shift+C），空 = 关。按下会替你向原窗口补发一次 Ctrl+C，再把结果记进历史。"; font-size: 0.78rem; color: Theme.dim; wrap: word-wrap; }
+                                    TextEdit { text <=> root.capture-hotkey; wrap: no-wrap; }
+                                }
+                            }
+                            Card {
+                                title: "面板内按键";
+                                match-index: 12;
+                                GridLayout {
+                                    spacing: 6px;
+                                    Row { RowLabel { text: "选择条目"; } Text { text: "单击 / ↑↓"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "粘贴选中"; } Text { text: "双击 / Enter"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "多选序列"; } Text { text: "Ctrl+单击，Enter 一次贴完"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "进出多选模式"; } Text { text: "顶栏 ☑ / Esc 退出"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "多选里勾选"; } Text { text: "单击 / 空格，Ctrl+A 全选"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "多选里贴已选"; } Text { text: "Enter（按勾选顺序拼）"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "编辑选中内容"; } Text { text: "F2 / 右键菜单"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "新建文本片段"; } Text { text: "Ctrl+N / 托盘菜单"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "删除选中"; } Text { text: "Delete / 右键菜单"; color: Theme.dim; vertical-alignment: center; } }
+                                    Row { RowLabel { text: "关闭面板"; } Text { text: "Esc / 点击面板外（可关）"; color: Theme.dim; vertical-alignment: center; } }
+                                }
+                            }
+                        }
+
+                        if SettingsUi.page == 5 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "组织";
+                                match-index: 13;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "启用标签（右键设置标签）"; } CheckBox { checked <=> root.tags-enabled; } }
+                                    Row { RowLabel { text: "提供新建文本片段"; } CheckBox { checked <=> root.new-clip; } }
+                                    Row { RowLabel { text: "主界面多选（勾选多条一起复制/合并/删除）"; } CheckBox { checked <=> root.multi-select; } }
+                                    Row { RowLabel { text: "删除要按两次确认"; } CheckBox { checked <=> root.confirm-delete; } }
+                                    Row { RowLabel { text: "右键另存为文件"; } CheckBox { checked <=> root.save-clip-file; } }
+                                    Row { RowLabel { text: "右键用默认浏览器搜索"; } CheckBox { checked <=> root.web-search; } }
+                                    Row { RowLabel { text: "托盘菜单列出几条历史 (0 = 关)"; } SpinBox { value <=> root.tray-clip-count; minimum: 0; maximum: 15; } }
+                                }
+                            }
+                        }
+
+                        if SettingsUi.page == 6 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "主题";
+                                match-index: 14;
+                                // 9 套主题一行排不下，改成 3 列网格；下标算行列
+                                // （Slint 的 `/` 出浮点，所以行号要 floor）。
+                                GridLayout {
+                                    spacing: 8px;
+                                    for sw[i] in root.theme-swatches : Rectangle {
+                                        col: Math.mod(i, 3);
+                                        row: Math.floor(i / 3);
+                                        width: 116px;
+                                        height: 86px;
+                                        border-radius: 10px;
+                                        clip: true;
+                                        border-width: root.theme-id == i ? 2px : 1px;
+                                        border-color: root.theme-id == i ? Palette.accent-background : sw.border;
+                                        background: sw.bg;
+                                        animate border-color { duration: 120ms; easing: ease-out; }
+                                        // 缩略图按主界面的实际层级画：顶部通栏（surface）、
+                                        // 选中行（hover）、普通行（alt）。色块取的是该主题
+                                        // 自己的颜色，不是当前主题的。
+                                        tile-t := TouchArea {
+                                            mouse-cursor: MouseCursor.pointer;
+                                            clicked => {
+                                                root.theme-id = i;
+                                                root.theme-picked(i);
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            padding: 8px;
+                                            spacing: 4px;
+                                            Rectangle {
+                                                height: 14px;
+                                                border-radius: 4px;
+                                                background: sw.surface;
+                                            }
+                                            Rectangle {
+                                                height: 12px;
+                                                border-radius: 4px;
+                                                background: sw.hover;
+                                            }
+                                            Rectangle {
+                                                height: 12px;
+                                                border-radius: 4px;
+                                                background: sw.alt;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                alignment: center;
+                                                Text { text: sw.name; font-size: 11px; color: sw.text; vertical-alignment: center; }
+                                                Text { text: sw.dark ? "深" : "浅"; font-size: 8px; color: sw.dim; vertical-alignment: center; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                if root.theme-id == i : Text {
+                                                    text: "✓";
+                                                    font-size: 11px;
+                                                    color: sw.text;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: "点一下立即生效并保存。强调色（选中、按钮）跟随 Windows 系统强调色。";
+                                    font-size: 0.78rem;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if SettingsUi.page == 7 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "多标签历史 (CopyQ Tabs)";
+                                match-index: 15;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    CheckBox { text: "启用多标签历史（每个标签一份独立文件）"; checked <=> root.tabs-enabled; }
+                                    Text { text: "标签名，一行一个（第一行留空 = 全部）。Ctrl+Tab 循环、Ctrl+1..9 直达。"; font-size: 0.78rem; color: Theme.dim; wrap: word-wrap; }
+                                    TextEdit { text <=> root.tabs-text; wrap: word-wrap; }
+                                }
+                            }
+                            Card {
+                                title: "附注 / 视图隐藏";
+                                match-index: 16;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    CheckBox { text: "允许给条目写附注（右键「写附注」）"; checked <=> root.notes-enabled; }
+                                    Text { text: "视图隐藏正则（命中的条目只是这一屏不显示，照旧记录和存储）"; font-size: 0.78rem; color: Theme.dim; wrap: word-wrap; }
+                                    TextEdit { text <=> root.hide-pattern; wrap: no-wrap; }
+                                }
+                            }
+                            Card {
+                                title: "自动命令 (CopyQ Commands)";
+                                match-index: 17;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "每行一条：名称|匹配正则|命令|旗标。命令里的 {} 换成临时文件路径。旗标留空=自动执行，manual=只手动跑，remove=跑完不入库（可写 manual,remove）。# 开头是注释。"; font-size: 0.75rem; color: Theme.dim; wrap: word-wrap; }
+                                    TextEdit { text <=> root.commands-text; wrap: word-wrap; }
+                                }
+                            }
+                            Card {
+                                title: "隐私与控制";
+                                match-index: 18;
+                                GridLayout {
+                                    spacing: 8px;
+                                    Row { RowLabel { text: "跳过被标记为私有的剪贴板（Chrome/1Password）"; } CheckBox { checked <=> root.skip-excluded-formats; } }
+                                    Row { RowLabel { text: "历史文件静态加密（DPAPI，绑定当前 Windows 用户）"; } CheckBox { checked <=> root.encrypt-history; } }
+                                    Row { RowLabel { text: "允许 snip.exe 控制常驻实例（命令行控制）"; } CheckBox { checked <=> root.cli-control; } }
+                                }
+                            }
+                        }
+
+                        if SettingsUi.page == 8 : VerticalLayout {
+                            spacing: 10px;
+                            Card {
+                                title: "位置（改动要重启 snip 才生效）";
+                                match-index: 19;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    GridLayout {
+                                        spacing: 8px;
+                                        Row { RowLabel { text: "便携模式（数据放 exe 旁 snip-data）"; } CheckBox { checked <=> root.portable; } }
+                                        Row {
+                                            RowLabel { text: "独立历史档位 (default = 共用)"; }
+                                            TextEdit { text <=> root.profile; wrap: no-wrap; preferred-height: 28px; }
+                                        }
+                                    }
+                                    Text { text: root.data-dir-text; font-size: 0.78rem; color: Theme.dim; wrap: word-wrap; }
+                                }
+                            }
+                            Card {
+                                title: "维护";
+                                match-index: 20;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "清空未置顶"; clicked => { root.clear-unpinned(); } }
+                                        Button { text: "清理过期"; clicked => { root.prune-expired(); } }
+                                        Button { text: "打开数据目录"; clicked => { root.open-data-dir(); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "立即备份"; clicked => { root.backup-now(); } }
+                                        Button { text: "导出历史"; clicked => { root.export-history(); } }
+                                        Button { text: "导入 import.json"; clicked => { root.import-history(); } }
+                                    }
+                                    Text { text: "导入读的是数据目录里的 import.json（先把文件放进去再点）；导出写出 history-export.json。"; font-size: 0.78rem; color: Theme.dim; wrap: word-wrap; }
+                                }
+                            }
+                        }
+
+                        // 搜索态的兜底提示：当前页一张卡都没命中
+                        if SettingsUi.searching && SettingsUi.any-match && !SettingsUi.page-has-cards : Text {
+                            text: "这一页没有匹配的设置项，换个词试试。";
+                            font-size: 0.82rem;
+                            color: Theme.dim;
+                        }
+                        if SettingsUi.searching && !SettingsUi.any-match : VerticalLayout {
+                            height: 160px;
+                            alignment: center;
+                            spacing: 4px;
+                            Text { text: "🔍"; font-size: 20px; horizontal-alignment: center; }
+                            Text {
+                                text: "没有找到匹配的设置";
+                                horizontal-alignment: center;
+                                color: Theme.dim;
                             }
                         }
                     }
                 }
             }
 
-            // 读数放底栏，不占顶部空间。
-            Text {
-                text: root.stats-text;
-                font-size: 0.8rem;
-            }
-
-            HorizontalBox {
-                alignment: end;
-                Button { text: "应用"; clicked => { root.applied(); } }
-                Button { text: "关闭"; clicked => { root.close-settings(); } }
+            // 底栏：统计读数 + 应用/关闭（读数放底栏，不占顶部空间）。
+            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle {
+                height: 48px;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: root.stats-text;
+                        font-size: 0.74rem;
+                        color: Theme.dim;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Button { text: "应用"; clicked => { root.applied(); } }
+                    Button { text: "关闭"; clicked => { root.close-settings(); } }
+                }
             }
         }
     }
@@ -1380,26 +2241,79 @@ fn human_age(ts: u64, now: u64) -> String {
     }
 }
 
-/// 列表行文案：取前 `lines` 行，行与行之间用「 ⏎ 」连接，总长超 200 字截断。
-/// `lines = 1`（默认）时和 0.1.x 一样只显示一行内容。
-fn make_label(e: &Entry, lines: u32) -> String {
+/// 行文字的估算字宽：CJK／全角／emoji（UTF-8 里 3 字节以上）按 1em=16px，其余按
+/// 0.55em。这只是容量估算，不是排版——目的只有一个：别把还放得下的内容截掉。
+fn char_px(c: char) -> f32 {
+    if c.len_utf8() >= 3 { 16.0 } else { 9.0 }
+}
+
+/// 一行内容真正能给文字用的「每行宽度 × 行数」。数字全部来自 `.slint` 里 ClipList
+/// 的同一套布局：列表左右 padding 8+8、卡片左右 padding 10+10、行尾状态标记预留、
+/// 槽位高 `max(56px, 24px + 16px×lines)`、卡片在槽位里上下各缩 2px、次要文字 0.78rem。
+/// **改了那边的布局必须同步改这里**，否则省略号会出现得过早或过晚。
+fn label_box(lines: u32, panel_width: u32, meta: bool) -> (f32, usize) {
+    const LIST_X: f32 = 16.0; // 列表左右 padding
+    const CARD_X: f32 = 20.0; // 卡片左右 padding
+    const MARKS: f32 = 24.0; // 行尾 📌 ✚ ✔
+    const ROW_H: f32 = 20.0; // 16px 字号的一行
+    const META_H: f32 = 17.0; // 0.78rem 的次要文字那一行
+    const INSET_Y: f32 = 4.0; // 卡片上下各缩 2px
+
+    let win_w = if panel_width > 0 { panel_width as f32 } else { 480.0 };
+    let line_px = (win_w - LIST_X - CARD_X - MARKS).max(60.0);
+    let row_h = 56.0f32.max(24.0 + 16.0 * lines.max(1) as f32);
+    let free = (row_h - INSET_Y - if meta { META_H } else { 0.0 }).max(ROW_H);
+    (line_px, (free / ROW_H) as usize)
+}
+
+/// 往行文案里追加 `chunk`；放不下的部分不收，返回 false 表示「到这里就满了」。
+fn push_fit(kept: &mut String, used: &mut f32, rows: &mut usize, line_px: f32, max_rows: usize, chunk: &str) -> bool {
+    for c in chunk.chars() {
+        let w = char_px(c);
+        if *used + w > line_px {
+            *rows += 1;
+            *used = 0.0;
+            if *rows > max_rows {
+                return false;
+            }
+        }
+        *used += w;
+        kept.push(c);
+    }
+    true
+}
+
+/// 列表行文案：按「这一格放得下多少」贪心填，真放不下才打省略号。
+/// 以前是按 `clip_lines` 数**源文本**的行数，第一行很短的条目（地址、标题、
+/// 代码片段首行）行里空着一大半却已经挂了「…」。
+/// 行与行之间仍用「 ⏎ 」连接，总长上限由行高和面板宽度算出来。
+fn make_label(e: &Entry, lines: u32, panel_width: u32, meta: bool) -> String {
     if e.is_image {
         return e.text.clone();
     }
-    let n = lines.max(1) as usize;
+    let (line_px, max_rows) = label_box(lines, panel_width, meta);
     let flat = e.text.replace("\r\n", "\n").replace('\r', "\n");
-    let all: Vec<&str> = flat.split('\n').collect();
-    let truncated_by_lines = all.len() > n;
-    let mut kept: Vec<&str> = all.iter().take(n).copied().collect();
-    let joined = kept.join(" ⏎ ");
-    if joined.chars().count() > 200 {
-        let head: String = joined.chars().take(200).collect();
-        return format!("{head}…");
+    let mut kept = String::new();
+    let (mut used, mut rows, mut cut, mut first) = (0.0f32, 1usize, false, true);
+    for line in flat.split('\n') {
+        if !first && !push_fit(&mut kept, &mut used, &mut rows, line_px, max_rows, " ⏎ ") {
+            cut = true;
+            break;
+        }
+        first = false;
+        if !push_fit(&mut kept, &mut used, &mut rows, line_px, max_rows, line) {
+            cut = true;
+            break;
+        }
     }
-    if truncated_by_lines {
-        kept.push("…");
+    if cut {
+        // 截断点可能正好落在分隔符中间，把半个「 ⏎ 」扫掉再挂省略号。
+        while kept.ends_with(' ') || kept.ends_with('⏎') {
+            kept.pop();
+        }
+        kept.push('…');
     }
-    kept.join(" ⏎ ")
+    kept
 }
 
 fn now_secs() -> u64 {
@@ -1421,6 +2335,7 @@ fn render(
     s: &Settings,
     seq: &[u64],
     tag: &str,
+    marked: &[u64],
 ) -> (Vec<ClipEntry>, Vec<u64>) {
     let entries = store.entries();
     let matcher = Matcher::build(query, s);
@@ -1474,10 +2389,17 @@ fn render(
         let id = e.id;
         rows.push((
             ClipEntry {
-                is_image: e.is_image,
-                label: make_label(&e, s.clip_lines).as_str().into(),
+                kind: if e.is_image {
+                    1
+                } else if e.is_file {
+                    2
+                } else {
+                    0
+                },
+                label: make_label(&e, s.clip_lines, s.panel_width, !meta.is_empty()).as_str().into(),
                 thumb,
                 pinned: e.pinned,
+                marked: marked.contains(&id),
                 meta: meta.as_str().into(),
                 pasted: s.show_paste_mark && e.paste_count > 0,
                 in_sequence: seq.contains(&id),
@@ -1499,7 +2421,6 @@ fn apply_window_flags(win: &AppWindow, s: &Settings) {
     win.set_lines_per_row(s.clip_lines.max(1) as i32);
     win.set_can_sequence(s.paste_sequence);
     win.set_can_special(s.special_paste);
-    win.set_can_edit(s.edit_clips);
     win.set_can_tags(s.tags_enabled);
     win.set_can_note(s.notes_enabled);
     win.set_can_save_file(s.save_clip_file);
@@ -1532,6 +2453,368 @@ fn sep_of(s: &Settings) -> &str {
     }
 }
 
+/// 按传入顺序把若干条内容拼成一串。粘贴序列和多选的「复制选中 / 合并成一条」
+/// 共用这一份拼接——分隔符都跟着「序列分隔符」那个设置走，两条路不能各拼各的。
+fn join_texts(entries: &[Entry], sep: &str) -> String {
+    entries
+        .iter()
+        .map(|e| e.text.as_str())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+/// 一次动了数据的操作留下的退路。浮条上写的就是它的反面描述。
+///
+/// `removed` 是 `(操作前的下标, 条目)`：撤销时按下标放回原位，
+/// 所以摘之前必须先用 `store.entries()` 记好下标（见 `Store::detach` 的说明）。
+/// `added` 是这次新造的条目（合并出来的那一条），撤销时先删掉它。
+struct Undo {
+    label: String,
+    removed: Vec<(usize, Entry)>,
+    added: Vec<u64>,
+}
+
+// --- 主题 ---
+//
+// std-widgets 的颜色由 fluent 的 Palette 决定，运行期只能整体切深/浅
+// （Palette.color-scheme），单色属性是 out 改不了；所以主题 = 一套自绘
+// 颜色（列表/菜单/卡片走 Theme 全局）+ 一个深浅标记（推给 Palette）。
+// 强调色不进这张表：fluent 的 accentify 会自动跟随 Windows 系统强调色。
+
+/// 一套主题的全部自绘颜色（0xRRGGBB）。
+struct ThemeDef {
+    name: &'static str,
+    label: &'static str,
+    dark: bool,
+    bg: u32,
+    surface: u32,
+    alt: u32,
+    hover: u32,
+    field: u32,
+    border: u32,
+    text: u32,
+    dim: u32,
+    seq: u32,
+    danger: u32,
+}
+
+/// 顺序 = `THEME_NAMES`（config.rs）的下标 = 设置页主题块的下标。
+/// 深色 8 套 + 浅色 1 套；每套都是「bg 最深 → alt 行底 → surface 卡片 →
+/// hover 抬起」的一层明度阶梯，seq/danger 是序列行/待删行的底色，
+/// 必须和所在主题的 bg 拉得开（`dark_themes_are_distinguishable` 钉住）。
+const THEMES: [ThemeDef; 9] = [
+    // 石墨：默认深色。中性偏冷的深灰，深浅过渡比纯 fluent-dark 柔和。
+    ThemeDef {
+        name: "dark",
+        label: "石墨",
+        dark: true,
+        bg: 0x1e1f23,
+        surface: 0x282a30,
+        alt: 0x232529,
+        hover: 0x33363c,
+        field: 0x17181b,
+        border: 0x3a3d45,
+        text: 0xe8eaed,
+        dim: 0x9aa0a6,
+        seq: 0x24422d,
+        danger: 0x4a2b30,
+    },
+    // 曜石：纯黑背景（OLED 屏友好），层级全靠明度差。
+    ThemeDef {
+        name: "black",
+        label: "曜石",
+        dark: true,
+        bg: 0x0c0d0f,
+        surface: 0x17181c,
+        alt: 0x121316,
+        hover: 0x22242a,
+        field: 0x08090b,
+        border: 0x2b2d33,
+        text: 0xe6e8ea,
+        dim: 0x878d96,
+        seq: 0x16301e,
+        danger: 0x3a2025,
+    },
+    // 墨蓝： navy 深蓝底，长时间盯屏比纯灰更不刺眼。
+    ThemeDef {
+        name: "navy",
+        label: "墨蓝",
+        dark: true,
+        bg: 0x0f1522,
+        surface: 0x18202f,
+        alt: 0x141b28,
+        hover: 0x1f2838,
+        field: 0x0b101b,
+        border: 0x2a3648,
+        text: 0xe6ecf6,
+        dim: 0x8f9db4,
+        seq: 0x1c3a30,
+        danger: 0x452430,
+    },
+    // 砚青：偏青绿的深底，冷色但比墨蓝更暗一档。
+    ThemeDef {
+        name: "teal",
+        label: "砚青",
+        dark: true,
+        bg: 0x0d1a1a,
+        surface: 0x152423,
+        alt: 0x11201f,
+        hover: 0x1c2e2d,
+        field: 0x091414,
+        border: 0x28403f,
+        text: 0xe2f0ee,
+        dim: 0x8aa5a2,
+        seq: 0x1b3b2c,
+        danger: 0x46262a,
+    },
+    // 苔黑：橄榄绿底。序列/待删改用琥珀与砖红，免得在同色系里看不出来。
+    ThemeDef {
+        name: "moss",
+        label: "苔黑",
+        dark: true,
+        bg: 0x121810,
+        surface: 0x1a2217,
+        alt: 0x161d13,
+        hover: 0x222c1e,
+        field: 0x0d120b,
+        border: 0x313d2b,
+        text: 0xe9efe1,
+        dim: 0x97a48c,
+        seq: 0x3a3317,
+        danger: 0x462a1e,
+    },
+    // 暮紫：低饱和紫底。
+    ThemeDef {
+        name: "plum",
+        label: "暮紫",
+        dark: true,
+        bg: 0x15111f,
+        surface: 0x1e1829,
+        alt: 0x1a1424,
+        hover: 0x272035,
+        field: 0x100c18,
+        border: 0x383048,
+        text: 0xeae5f3,
+        dim: 0x9f96b3,
+        seq: 0x233a29,
+        danger: 0x4a2338,
+    },
+    // 柴炭：暖棕深底，和暖沙同一色相、反过来用。
+    ThemeDef {
+        name: "espresso",
+        label: "柴炭",
+        dark: true,
+        bg: 0x181210,
+        surface: 0x221915,
+        alt: 0x1d1512,
+        hover: 0x2c211b,
+        field: 0x130e0b,
+        border: 0x3d2f27,
+        text: 0xf0e5d9,
+        dim: 0xa8927e,
+        seq: 0x2d3a20,
+        danger: 0x4d271c,
+    },
+    // 极夜：OLED 纯黑 + 高对比描边/文字，给需要强层级的人。
+    ThemeDef {
+        name: "contrast",
+        label: "极夜",
+        dark: true,
+        bg: 0x000000,
+        surface: 0x0d0f12,
+        alt: 0x060708,
+        hover: 0x1f2328,
+        field: 0x000000,
+        border: 0x6e7681,
+        text: 0xffffff,
+        dim: 0xc9d1d9,
+        seq: 0x174a24,
+        danger: 0x6e2230,
+    },
+    // 暖沙：米黄护眼，唯一浅色，放在名单末尾收尾。
+    // dim/seq/danger 比另两版更重：米黄底上再浅就看不清了（层级门会 FAIL）。
+    ThemeDef {
+        name: "warm",
+        label: "暖沙",
+        dark: false,
+        bg: 0xf1ead9,
+        surface: 0xf9f4e7,
+        alt: 0xeae1cc,
+        hover: 0xded2b8,
+        field: 0xf6f0e0,
+        border: 0xd3c7ac,
+        text: 0x3b342a,
+        dim: 0x7d7461,
+        seq: 0xd7e5bb,
+        danger: 0xf1c9b6,
+    },
+];
+
+fn theme_color(hex: u32) -> slint::Color {
+    slint::Color::from_rgb_u8(
+        ((hex >> 16) & 0xff) as u8,
+        ((hex >> 8) & 0xff) as u8,
+        (hex & 0xff) as u8,
+    )
+}
+
+/// 把一套主题灌进一个窗口：Theme 全局（自绘部分）+ apply-theme 回调
+/// （把深浅推给 fluent Palette，std-widgets 部分跟着换）。
+/// 三个窗口各持有一份全局实例，所以每个都要灌。
+macro_rules! paint_theme {
+    ($win:expr, $t:expr, $idx:expr) => {{
+        let th = $win.global::<Theme>();
+        th.set_selected($idx as i32);
+        th.set_dark($t.dark);
+        th.set_bg(theme_color($t.bg));
+        th.set_surface(theme_color($t.surface));
+        th.set_alt(theme_color($t.alt));
+        th.set_hover(theme_color($t.hover));
+        th.set_field(theme_color($t.field));
+        th.set_border(theme_color($t.border));
+        th.set_text(theme_color($t.text));
+        th.set_dim(theme_color($t.dim));
+        th.set_seq(theme_color($t.seq));
+        th.set_danger(theme_color($t.danger));
+        $win.invoke_apply_theme();
+    }};
+}
+
+/// 三个窗口一起换主题。`id` 越/未知值回退深色（与 Settings::theme_id 同一约定）。
+fn apply_theme_all(ui: &AppWindow, sw: &SettingsWindow, editor: &ClipEditor, id: usize) {
+    let idx = id.min(THEMES.len() - 1);
+    let t = &THEMES[idx];
+    paint_theme!(ui, t, idx);
+    paint_theme!(sw, t, idx);
+    paint_theme!(editor, t, idx);
+}
+
+// --- 设置搜索 ---
+//
+// .slint 没有子串判断，匹配放 Rust：命中结果推成 bool 模型，UI 只管显隐。
+// 下标约定（两边必须一致，`setting_search_index_is_consistent` 钉住）：
+//   SETTING_PAGE_KEYS 的下标 = SettingsWindow.nav-pages 的顺序 = SettingsUi.page；
+//   SETTING_CARD_KEYS 的下标 = 卡片声明顺序（按页分组），CARD_PAGE 给出所属页。
+
+/// 每页的搜索关键词（小写；中文直接写、英文给常见别名）。
+const SETTING_PAGE_KEYS: [&str; 9] = [
+    "常规 总开关 面板 窗口 宽度 高度 大小 指针 跟随鼠标 总在最前 失焦 收起 启动 开机 自启 general panel startup",
+    "捕获 记录 复制 图片 文件 重复 上限 过期 去抖 忽略 名单 程序 命令 capture",
+    "显示 搜索 正则 前缀 列表 行数 来源 时间 预览 筛选 display search",
+    "粘贴 投递 打字 回车 恢复 序列 多选 分隔符 排序 paste",
+    "快捷键 热键 呼出 槽位 抓取 选区 按键 hotkey key",
+    "条目 组织 编辑 标签 新建 删除 另存 浏览器搜索 托盘 item",
+    "外观 主题 颜色 配色 深色 浅色 theme appearance color",
+    "标签 命令 标签页 附注 隐藏 自动 私有 加密 控制行 tabs commands",
+    "数据 目录 便携 档位 备份 导出 导入 清空 维护 data backup",
+];
+
+/// 每张卡片的搜索关键词，按页分组、与 .slint 里 match-index 一一对应。
+const SETTING_CARD_KEYS: [&str; 21] = [
+    // 常规 0..2
+    "总开关 ditto 功能集 启用 新功能 默认关闭 enable",
+    "面板 宽度 高度 大小 480 360 指针 跟随鼠标 总在最前 置顶 失焦 收起 隐藏 panel width height",
+    "启动 开机 自动启动 自启 startup",
+    // 捕获 3..5
+    "记录 范围 图片 文件 重复 连续 大小 上限 kb 限额 过期 天 去抖 毫秒 image file expire debounce",
+    "忽略 名单 排除 白名单 只记录 程序 进程 窗口标题 正则 内容 ignore exclude include",
+    "复制后执行 命令 脚本 on-copy command hook",
+    // 显示与搜索 6,7
+    "搜索 正则 regex 前缀 包含 保留搜索词 search",
+    "列表 行数 多行 来源 时间 已粘贴 标记 筛选 chips 预览 特殊粘贴 lines meta preview",
+    // 粘贴 8,9
+    "投递 只写剪贴板 不模拟 逐字符 打字 回车 恢复 原剪贴板 延迟 毫秒 enter delay type",
+    "序列 多选 分隔符 排序 移到最前 sequence",
+    // 快捷键 10..12
+    "全局热键 呼出 显示 隐藏 主窗口 直贴 槽位 ctrl+alt slot toggle hotkey",
+    "抓取 选区 ctrl+c capture selection hotkey",
+    "面板内按键 单击 双击 回车 序列 编辑 f2 新建 ctrl+n 删除 delete 关闭 esc",
+    // 条目 13
+    "编辑 标签 新建 二次确认 另存为文件 浏览器搜索 托盘 菜单 列出 edit tag",
+    // 外观 14
+    "主题 配色 深色 浅色 纯黑 暖沙 石墨 曜石 墨蓝 砚青 苔黑 暮紫 柴炭 极夜 高对比 强调色 theme",
+    // 标签与命令 15..18
+    "多标签 标签页 独立历史 ctrl+tab tabs",
+    "附注 视图 隐藏 正则 note hide",
+    "自动命令 匹配 正则 命令 旗标 manual remove commands",
+    "隐私 私有 密码 1password chrome 加密 dpapi 命令行 控制 cli encrypt",
+    // 数据 19,20
+    "位置 便携 exe snip-data 独立 档位 档案 profile portable 目录",
+    "维护 清空 未置顶 过期 备份 导出 导入 import export backup",
+];
+
+/// SETTING_CARD_KEYS[i] 属于哪一页。
+const CARD_PAGE: [usize; 21] = [0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5, 6, 7, 7, 7, 7, 8, 8];
+
+/// 纯匹配：查询词 → (卡片命中表, 页命中表)。页命中 = 自己的关键词命中
+/// 或任一所属卡片命中。空查询返回全 false（调用方以 searching=false 区分）。
+fn settings_search_match(query: &str) -> (Vec<bool>, Vec<bool>) {
+    let q = query.trim().to_lowercase();
+    let searching = !q.is_empty();
+    let card_match: Vec<bool> = if searching {
+        SETTING_CARD_KEYS.iter().map(|k| k.contains(&q)).collect()
+    } else {
+        vec![false; SETTING_CARD_KEYS.len()]
+    };
+    let mut page_match: Vec<bool> = if searching {
+        SETTING_PAGE_KEYS.iter().map(|k| k.contains(&q)).collect()
+    } else {
+        vec![false; SETTING_PAGE_KEYS.len()]
+    };
+    for (i, m) in card_match.iter().enumerate() {
+        if *m {
+            page_match[CARD_PAGE[i]] = true;
+        }
+    }
+    (card_match, page_match)
+}
+
+/// 处理设置搜索：算出页/卡的命中结果并推进 SettingsUi，必要时把页面
+/// 自动跳到第一个有卡片命中的页。`sw` 用来读写 SettingsUi 全局。
+fn apply_settings_filter(sw: &SettingsWindow, raw_query: &str, last_cards: &Mutex<Vec<bool>>) {
+    let (card_match, page_match) = settings_search_match(raw_query);
+    let searching = !raw_query.trim().is_empty();
+
+    let ui = sw.global::<SettingsUi>();
+    if searching {
+        let mut target = ui.get_page().max(0) as usize;
+        if target >= page_match.len() || !page_match[target] {
+            // 优先跳到「有卡片命中」的页（页关键词命中但卡片全没中多半不是
+            // 用户要找的），其次退到只有页关键词命中的页。
+            target = (0..SETTING_PAGE_KEYS.len())
+                .find(|&p| CARD_PAGE.iter().zip(&card_match).any(|(cp, m)| *cp == p && *m))
+                .or_else(|| (0..SETTING_PAGE_KEYS.len()).find(|&p| page_match[p]))
+                .unwrap_or(target);
+            ui.set_page(target as i32);
+        }
+        let page_has_cards = CARD_PAGE
+            .iter()
+            .zip(&card_match)
+            .any(|(cp, m)| *cp == target && *m);
+        ui.set_page_has_cards(page_has_cards);
+        ui.set_any_match(page_match.iter().any(|x| *x));
+    } else {
+        ui.set_any_match(true);
+        ui.set_page_has_cards(true);
+    }
+    ui.set_searching(searching);
+    ui.set_nav_matched(ModelRc::new(VecModel::from(page_match)));
+    ui.set_card_matched(ModelRc::new(VecModel::from(card_match.clone())));
+    *last_cards.lock().unwrap() = card_match;
+}
+
+/// 换页后重算「当前页有没有命中的卡片」（只在搜索态有意义）。
+fn refresh_page_has_cards(sw: &SettingsWindow, last_cards: &Mutex<Vec<bool>>) {
+    let page = sw.global::<SettingsUi>().get_page().max(0) as usize;
+    let has = last_cards
+        .lock()
+        .unwrap()
+        .iter()
+        .zip(CARD_PAGE)
+        .any(|(m, cp)| *m && cp == page);
+    sw.global::<SettingsUi>().set_page_has_cards(has);
+}
+
 /// 一个把条目送出去的完整动作：写剪贴板 → 收起面板 → 交还焦点 → 按设置投递。
 ///
 /// `ids` 长度 > 1 就是多选序列，按 `sequence_separator` 拼成一串再贴。
@@ -1542,11 +2825,7 @@ fn paste_ids(app: &App, ids: &[u64], transform: Option<usize>) {
         return;
     }
 
-    let joined = entries
-        .iter()
-        .map(|e| e.text.clone())
-        .collect::<Vec<_>>()
-        .join(sep_of(&s));
+    let joined = join_texts(&entries, sep_of(&s));
     let payload = match transform.and_then(|i| transform::MENU.get(i).map(|(_, t)| *t)) {
         Some(t) => transform::apply(t, &joined),
         None => joined,
@@ -1584,6 +2863,7 @@ fn paste_ids(app: &App, ids: &[u64], transform: Option<usize>) {
     }
     app.store.save();
     app.seq.lock().unwrap().clear();
+    app.marked.lock().unwrap().clear();
     app.hide();
 
     let plan = paste::PastePlan {
@@ -1608,6 +2888,11 @@ fn paste_ids(app: &App, ids: &[u64], transform: Option<usize>) {
         let _ = slint::invoke_from_event_loop(move || {
             if !keep_search {
                 *after.query.lock().unwrap() = String::new();
+                // 搜索框 UI 也要清：老实现只清 Rust 侧的 query，框里留着
+                // 旧词，和已经放开的列表对不上。
+                if let Some(w) = after.ui.upgrade() {
+                    w.set_search_text(SharedString::from(""));
+                }
             }
             after.refresh();
         });
@@ -1756,7 +3041,15 @@ struct App {
     query: Arc<Mutex<String>>,
     visible: Arc<Mutex<bool>>,
     seq: Arc<Mutex<Vec<u64>>>,
-    pending_delete: Arc<Mutex<Option<u64>>>,
+    /// 「删除要按两次确认」里第一次按下的名单。用 Vec 而不是单个 id：
+    /// 多选一次删多条时也要走同一套确认，名单变了就等于重新计数。
+    pending_delete: Arc<Mutex<Vec<u64>>>,
+    /// 多选模式：顶栏 ☑ 的开关状态（设置没开这个能力时恒为 false）。
+    multi: Arc<Mutex<bool>>,
+    /// 勾上的条目 id，**按勾选先后**排序——合并和粘贴都按这个顺序拼。
+    marked: Arc<Mutex<Vec<u64>>>,
+    /// 最近一次删除/合并的退路，浮条点「撤销」时照这份反向写回。
+    undo: Arc<Mutex<Option<Undo>>>,
     clip_before: Arc<Mutex<Option<String>>>,
     filter: Arc<Mutex<i32>>,
     /// 标签页名单（CopyQ 的 Tabs）。关着时是 `[""]`，即单份历史。
@@ -1774,17 +3067,52 @@ impl App {
     /// 重画列表、状态栏和托盘的「最近 N 条」。必须在 UI 线程调用。
     fn refresh(&self) {
         let s = self.settings();
+        // 设置里关掉这个能力 = 模式连带勾选一起作废（浮条留着，那是另一件事的退路）。
+        if !s.multi_select {
+            *self.multi.lock().unwrap() = false;
+            self.marked.lock().unwrap().clear();
+        }
         let query = self.query.lock().unwrap().clone();
         let filter = *self.filter.lock().unwrap();
         let seq = self.seq.lock().unwrap().clone();
         let tag = self.tag.lock().unwrap().clone();
-        let (items, new_ids) = render(&self.store, &query, filter, &s, &seq, &tag);
+        let marked = self.marked.lock().unwrap().clone();
+        let mode = *self.multi.lock().unwrap();
+        let (items, new_ids) = render(&self.store, &query, filter, &s, &seq, &tag, &marked);
         *self.ids.lock().unwrap() = new_ids;
         let total = self.store.entries().len();
-        let pending = *self.pending_delete.lock().unwrap();
+        let pending = self.pending_delete.lock().unwrap().clone();
+        let undo_label = self
+            .undo
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|u| u.label.clone())
+            .unwrap_or_default();
         if let Some(w) = self.ui.upgrade() {
             w.set_items(ModelRc::new(VecModel::from(items)));
             w.set_sequence_count(seq.len() as i32);
+            w.set_can_multi(s.multi_select);
+            w.set_multi_mode(mode);
+            w.set_marked_count(marked.len() as i32);
+            w.set_marked_label(
+                if marked.is_empty() {
+                    "未勾选".to_string()
+                } else {
+                    format!("已选 {} 条", marked.len())
+                }
+                .as_str()
+                .into(),
+            );
+            w.set_undo_text(undo_label.as_str().into());
+            w.set_key_hint(
+                if mode {
+                    "空格 勾选 · Ctrl+A 全选 · Enter 贴已选 · Esc 退出多选"
+                } else {
+                    "↑↓ 选择 · Enter 粘贴 · Esc 收起"
+                }
+                .into(),
+            );
             self.apply_tab_bar(&w, &s);
             if s.show_meta {
                 let kind = match filter {
@@ -1797,19 +3125,16 @@ impl App {
                 if s.paste_sequence && !seq.is_empty() {
                     line.push_str(&format!(" · 序列 {} 条（Enter 一次贴完）", seq.len()));
                 }
-                if pending.is_some() && pending == self.selected_id() {
-                    line.push_str(" · 再按一次 Delete 确认删除");
+                if mode {
+                    line.push_str(&format!(" · 多选已勾 {} 条", marked.len()));
+                }
+                if !pending.is_empty() {
+                    line.push_str(&format!(" · 再按一次 Delete 确认删除 {} 条", pending.len()));
                 }
                 w.set_status_line(line.as_str().into());
             }
         }
         refresh_tray(&s, &self.store);
-    }
-
-    fn selected_id(&self) -> Option<u64> {
-        let w = self.ui.upgrade()?;
-        let idx = w.get_selected_index();
-        self.ids.lock().unwrap().get(idx.max(0) as usize).copied()
     }
 
     /// 标签栏与标签筛选 chips 的可见性和选中态。
@@ -1872,7 +3197,11 @@ impl App {
         self.store.use_tab(name);
         write_active_tab(self.store.dir(), name);
         *self.seq.lock().unwrap() = Vec::new();
-        *self.pending_delete.lock().unwrap() = None;
+        self.pending_delete.lock().unwrap().clear();
+        // 勾选和撤销快照都记的是**上一个标签**的 id：留着会在切回来的标签里
+        // 凑出错号。撤销作废时那份位图文件补删掉，不留孤儿。
+        self.marked.lock().unwrap().clear();
+        self.drop_undo();
         *self.tag.lock().unwrap() = String::new();
         self.refresh();
     }
@@ -1983,6 +3312,9 @@ impl App {
         // 等不到「拿过一次焦点」，失焦自动收起整个失效。所以每次显示都
         // 显式把焦点抢过来（见 win32::activate_own_window 的完整说明）。
         win32::activate_own_window("snip");
+        // OS 焦点进来之后还要落到搜索框上：Slint 的 show 流程不会自动给
+        // 任何元素分配键盘焦点（见 SearchField.focus-input 的说明）。
+        w.invoke_focus_search();
         self.refresh();
         if s.hide_on_blur {
             spawn_focus_watchdog(self.ui.clone(), self.visible.clone());
@@ -2005,14 +3337,187 @@ impl App {
         }
     }
 
-    /// 删除一条（含缩略图缓存回收）。
-    fn remove_entry(&self, id: u64) {
-        if let Some(e) = self.store.remove(id) {
-            if e.is_image {
-                THUMBS.with(|c| c.borrow_mut().drop_entry(id));
+    /// 顶栏 ☑：进出多选模式。退出时清掉勾选（名单是这一轮的，不该跨轮留），
+    /// 但**不动**撤销浮条——那是上一件事的退路，和当前模式无关。
+    fn toggle_multi(&self) {
+        if !self.settings().multi_select {
+            return;
+        }
+        let next = {
+            let mut g = self.multi.lock().unwrap();
+            *g = !*g;
+            *g
+        };
+        if !next {
+            self.marked.lock().unwrap().clear();
+        }
+        self.refresh();
+    }
+
+    /// 列表第 `idx` 行进/出勾选名单（按点击先后记序）。
+    fn toggle_mark(&self, idx: i32) {
+        let id = self
+            .ids
+            .lock()
+            .unwrap()
+            .get(idx.max(0) as usize)
+            .copied();
+        let Some(id) = id else { return };
+        let mut marked = self.marked.lock().unwrap();
+        if let Some(pos) = marked.iter().position(|x| *x == id) {
+            marked.remove(pos);
+        } else {
+            marked.push(id);
+        }
+        drop(marked);
+        self.refresh();
+    }
+
+    /// 「全选」勾的是**当前这一屏**（筛选/搜索后的可见行），不是整份历史：
+    /// 和列表里看到的东西对齐，才不会勾出看不见的条目被一起删掉。
+    fn mark_all(&self) {
+        let ids = self.ids.lock().unwrap().clone();
+        if ids.is_empty() {
+            return;
+        }
+        *self.marked.lock().unwrap() = ids;
+        self.refresh();
+    }
+
+    /// 攒一份撤销快照。已有快照先作废（补删它留下的位图文件）——一屏只留最近一条退路。
+    fn arm_undo(&self, label: String, removed: Vec<(usize, Entry)>, added: Vec<u64>) {
+        if removed.is_empty() && added.is_empty() {
+            return;
+        }
+        self.drop_undo();
+        *self.undo.lock().unwrap() = Some(Undo {
+            label,
+            removed,
+            added,
+        });
+    }
+
+    /// 撤销作废：把 `Store::detach` 暂留的位图文件真删掉。
+    fn drop_undo(&self) {
+        let old = self.undo.lock().unwrap().take();
+        if let Some(u) = old {
+            let files: Vec<Entry> = u.removed.into_iter().map(|(_, e)| e).collect();
+            self.store.discard_files(&files);
+        }
+    }
+
+    /// 摘走这些条目，返回 `(摘之前的下标, 条目)` 快照。
+    /// 下标必须在动手前从同一份 `entries()` 里取，边摘边取会把靠后的越摘越靠前。
+    fn detach_ids(&self, ids: &[u64]) -> Vec<(usize, Entry)> {
+        let snapshot = self.store.entries();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(pos) = snapshot.iter().position(|x| x.id == *id) else {
+                continue;
+            };
+            if let Some(e) = self.store.detach(*id) {
+                if e.is_image {
+                    THUMBS.with(|c| c.borrow_mut().drop_entry(*id));
+                }
+                self.seq.lock().unwrap().retain(|x| x != id);
+                out.push((pos, e));
             }
         }
-        self.seq.lock().unwrap().retain(|x| *x != id);
+        out
+    }
+
+    /// 「删除要按两次确认」这一开关的闸门：返回 true 才真删。
+    /// 名单和上次按下的不一致（换了勾选）就重新计数，不拿旧名单凑数。
+    fn confirm_gate(&self, ids: &[u64]) -> bool {
+        if !self.settings().confirm_delete {
+            return true;
+        }
+        let pending = self.pending_delete.lock().unwrap().clone();
+        if pending == ids {
+            self.pending_delete.lock().unwrap().clear();
+            return true;
+        }
+        *self.pending_delete.lock().unwrap() = ids.to_vec();
+        self.refresh();
+        false
+    }
+
+    /// 删掉这些条目（一条也是走这里），并留下撤销浮条。
+    fn delete_ids(&self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        if !self.confirm_gate(ids) {
+            return;
+        }
+        let snap = self.detach_ids(ids);
+        let n = snap.len();
+        if n == 0 {
+            return;
+        }
+        self.marked.lock().unwrap().clear();
+        self.arm_undo(format!("已删除 {n} 条"), snap, Vec::new());
+        self.store.save();
+        self.refresh();
+    }
+
+    /// 「合并成一条」：按勾选顺序把内容拼好新建一条，原来几条摘走（可撤销）。
+    /// 合并串走的是和粘贴序列同一个分隔符设置，两条路拼出来的东西必须一致。
+    fn merge_marked(&self) {
+        let ids = self.marked.lock().unwrap().clone();
+        if ids.len() < 2 {
+            return;
+        }
+        let s = self.settings();
+        let entries: Vec<Entry> = ids.iter().filter_map(|i| self.store.by_id(*i)).collect();
+        if entries.len() < 2 {
+            return;
+        }
+        let joined = join_texts(&entries, sep_of(&s));
+        let snap = self.detach_ids(&ids);
+        let n = snap.len();
+        let added = self.store.insert_manual(joined, "多选合并").map(|e| e.id);
+        self.marked.lock().unwrap().clear();
+        self.arm_undo(
+            format!("已把 {n} 条合并成一条"),
+            snap,
+            added.into_iter().collect(),
+        );
+        self.store.save();
+        self.refresh();
+    }
+
+    /// 「复制选中」：按勾选顺序拼好写进剪贴板。不收起面板、不发 Ctrl+V、
+    /// 不记粘贴次数——就是右键菜单「复制」的批量版（Ditto 的 load clipboard only）。
+    fn copy_marked(&self) {
+        let ids = self.marked.lock().unwrap().clone();
+        if ids.is_empty() {
+            return;
+        }
+        let s = self.settings();
+        let entries: Vec<Entry> = ids.iter().filter_map(|i| self.store.by_id(*i)).collect();
+        if entries.is_empty() {
+            return;
+        }
+        let payload = join_texts(&entries, sep_of(&s));
+        // 剪贴板一次只放得下一张位图，所以只有「恰好勾了一条图片/文件」才走
+        // 原格式通道；勾多条一律拼文本（和粘贴序列同一套取舍）。
+        let single: Option<&Entry> = if entries.len() == 1 { entries.first() } else { None };
+        write_clipboard(&self.store, single, &payload, &s);
+    }
+
+    /// 浮条「撤销」：先删掉这次新造的条目，再把摘走的按原下标放回去。
+    fn undo_last(&self) {
+        let taken = self.undo.lock().unwrap().take();
+        let Some(u) = taken else { return };
+        for id in u.added {
+            if let Some(e) = self.store.remove(id) {
+                if e.is_image {
+                    THUMBS.with(|c| c.borrow_mut().drop_entry(id));
+                }
+            }
+        }
+        self.store.restore(&u.removed);
         self.store.save();
         self.refresh();
     }
@@ -2022,6 +3527,8 @@ impl App {
         self.store.save();
         THUMBS.with(|c| c.borrow_mut().clear_all());
         self.seq.lock().unwrap().clear();
+        self.marked.lock().unwrap().clear();
+        self.pending_delete.lock().unwrap().clear();
         self.refresh();
     }
 }
@@ -2228,6 +3735,13 @@ fn open_settings_window(sw: &SettingsWindow, store: &Store) {
     let cfg = Config::load();
     let s = &cfg.conf;
     sw.set_enabled(cfg.enabled);
+    sw.set_theme_id(s.theme_id() as i32);
+    // 上次开窗留下的搜索过滤不复用：每次打开都是干净的全量视图。
+    sw.set_settings_filter(SharedString::from(""));
+    let ui = sw.global::<SettingsUi>();
+    ui.set_searching(false);
+    ui.set_any_match(true);
+    ui.set_page_has_cards(true);
 
     sw.set_max_entries(s.max_entries as i32);
     sw.set_startup(s.launch_at_startup);
@@ -2277,10 +3791,10 @@ fn open_settings_window(sw: &SettingsWindow, store: &Store) {
     sw.set_slot_hotkeys(s.slot_hotkeys);
     sw.set_capture_hotkey(s.capture_selection_hotkey.as_str().into());
 
-    sw.set_edit_clips(s.edit_clips);
     sw.set_tags_enabled(s.tags_enabled);
     sw.set_new_clip(s.new_clip);
     sw.set_confirm_delete(s.confirm_delete);
+    sw.set_multi_select(s.multi_select);
     sw.set_save_clip_file(s.save_clip_file);
     sw.set_web_search(s.web_search);
     sw.set_tray_clip_count(s.tray_clip_count as i32);
@@ -2300,6 +3814,7 @@ fn open_settings_window(sw: &SettingsWindow, store: &Store) {
     let _ = sw.show();
     // 与主面板同理：首次 show 的激活请求可能被前台锁拒掉，设置窗出现却没焦点。
     win32::activate_own_window("snip 设置");
+    sw.invoke_focus_search();
 }
 
 /// 从设置控件读回一份 Config。`capture_paused` 不在控件上（它由托盘切换），
@@ -2346,10 +3861,10 @@ fn collect_config(sw: &SettingsWindow, capture_paused: bool) -> Config {
         .unwrap_or("Alt+V")
         .to_string();
 
-    s.edit_clips = sw.get_edit_clips();
     s.tags_enabled = sw.get_tags_enabled();
     s.new_clip = sw.get_new_clip();
     s.confirm_delete = sw.get_confirm_delete();
+    s.multi_select = sw.get_multi_select();
     s.save_clip_file = sw.get_save_clip_file();
     s.web_search = sw.get_web_search();
     s.tray_clip_count = sw.get_tray_clip_count().clamp(0, TRAY_CLIP_MAX as i32) as u32;
@@ -2372,6 +3887,13 @@ fn collect_config(sw: &SettingsWindow, capture_paused: bool) -> Config {
     s.hide_on_blur = sw.get_hide_on_blur();
     s.max_entries = sw.get_max_entries().max(50) as usize;
     s.launch_at_startup = sw.get_startup();
+    // 主题是即时生效的，这里读回窗口上的当前值兜个底（正常点「应用」时
+    // 两者一致；越界下标回退深色，和 theme_id 的约定对齐）。
+    s.theme = THEME_NAMES
+        .get(sw.get_theme_id().max(0) as usize)
+        .copied()
+        .unwrap_or("dark")
+        .to_string();
 
     Config {
         enabled: sw.get_enabled(),
@@ -2464,7 +3986,10 @@ fn main() {
         query: Arc::new(Mutex::new(String::new())),
         visible: Arc::new(Mutex::new(false)),
         seq: Arc::new(Mutex::new(Vec::new())),
-        pending_delete: Arc::new(Mutex::new(None)),
+        pending_delete: Arc::new(Mutex::new(Vec::new())),
+        multi: Arc::new(Mutex::new(false)),
+        marked: Arc::new(Mutex::new(Vec::new())),
+        undo: Arc::new(Mutex::new(None)),
         clip_before: Arc::new(Mutex::new(None)),
         filter: Arc::new(Mutex::new(0)),
         tabs: Arc::new(Mutex::new(tabs)),
@@ -2482,6 +4007,23 @@ fn main() {
     let version: SharedString = format!("v{}", env!("CARGO_PKG_VERSION")).into();
     ui.set_app_version(version.clone());
     apply_window_flags(&ui, &settings);
+    // 主题：三个窗口各持一份全局实例，挨个灌；设置页顺带灌主题缩略色块。
+    apply_theme_all(&ui, &settings_win, &editor, settings.theme_id());
+    settings_win.set_theme_swatches(ModelRc::new(VecModel::from(
+        THEMES.iter()
+            .map(|t| ThemeSwatch {
+                name: t.label.into(),
+                dark: t.dark,
+                bg: theme_color(t.bg),
+                surface: theme_color(t.surface),
+                alt: theme_color(t.alt),
+                hover: theme_color(t.hover),
+                text: theme_color(t.text),
+                dim: theme_color(t.dim),
+                border: theme_color(t.border),
+            })
+            .collect::<Vec<_>>(),
+    )));
     let opts: Vec<SharedString> = HOTKEY_PRESETS.iter().map(|s| (*s).into()).collect();
     settings_win.set_hotkey_options(ModelRc::new(VecModel::from(opts)));
     app.refresh();
@@ -2731,23 +4273,83 @@ fn main() {
         });
     }
 
-    // --- 删除（可选二次确认）---
+    // --- 删除（可选二次确认，删完留一条撤销浮条）---
     {
         let a = app.clone();
         ui.on_delete_selected(move |idx| {
-            let s = a.settings();
             let id = a.ids.lock().unwrap().get(idx.max(0) as usize).copied();
-            let Some(id) = id else { return };
-            if s.confirm_delete {
-                let pending = *a.pending_delete.lock().unwrap();
-                if pending != Some(id) {
-                    *a.pending_delete.lock().unwrap() = Some(id);
-                    a.refresh();
-                    return;
-                }
-                *a.pending_delete.lock().unwrap() = None;
+            if let Some(id) = id {
+                a.delete_ids(&[id]);
             }
-            a.remove_entry(id);
+        });
+    }
+
+    // --- 多选：☑ 进/出模式、勾选、动条上的四个动作 ---
+    {
+        let a = app.clone();
+        ui.on_toggle_multi_mode(move || a.toggle_multi());
+    }
+    {
+        let a = app.clone();
+        ui.on_mark_toggle(move |idx| {
+            if !a.settings().multi_select {
+                return;
+            }
+            a.toggle_mark(idx);
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_mark_all(move || {
+            if a.settings().multi_select {
+                a.mark_all();
+            }
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_marked_paste(move || {
+            let ids = a.marked.lock().unwrap().clone();
+            if !ids.is_empty() {
+                paste_ids(&a, &ids, None);
+            }
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_marked_copy(move || {
+            if a.settings().multi_select {
+                a.copy_marked();
+            }
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_marked_merge(move || {
+            if a.settings().multi_select {
+                a.merge_marked();
+            }
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_marked_delete(move || {
+            if !a.settings().multi_select {
+                return;
+            }
+            let ids = a.marked.lock().unwrap().clone();
+            a.delete_ids(&ids);
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_undo_triggered(move || a.undo_last());
+    }
+    {
+        let a = app.clone();
+        ui.on_undo_dismissed(move || {
+            a.drop_undo();
+            a.refresh();
         });
     }
 
@@ -2755,14 +4357,15 @@ fn main() {
     {
         let a = app.clone();
         ui.on_edit_selected(move |idx| {
-            if !a.settings().edit_clips {
-                return;
-            }
+            let id = a.ids.lock().unwrap().get(idx.max(0) as usize).copied();
+            // 图片条目没有可编辑的文本（`store.set_text` 也会拒），F2 按下去不响应。
+            let body = match id.and_then(|i| a.store.by_id(i)) {
+                Some(e) if !e.is_image => e.text,
+                _ => return,
+            };
             if let Some(w) = a.ui.upgrade() {
                 w.set_context_menu_index(idx);
             }
-            let id = a.ids.lock().unwrap().get(idx.max(0) as usize).copied();
-            let body = id.and_then(|i| a.store.by_id(i)).map(|e| e.text).unwrap_or_default();
             a.editor.open(EditorPurpose::Edit, "编辑内容", &body);
         });
     }
@@ -2927,7 +4530,8 @@ fn main() {
             set_startup(startup);
             resync_hotkeys(&mgr, &reg, &actions, &s);
             a.seq.lock().unwrap().clear();
-            *a.pending_delete.lock().unwrap() = None;
+            a.pending_delete.lock().unwrap().clear();
+            a.marked.lock().unwrap().clear();
             a.refresh();
             fill_readonly(&sw, &a.store);
             if old_profile.portable != s.portable || old_profile.profile != s.profile {
@@ -2939,6 +4543,44 @@ fn main() {
                     .as_str()
                     .into(),
                 );
+            }
+        });
+    }
+    // --- 设置搜索：命中结果由 Rust 算（.slint 没有子串判断）---
+    // last_cards 是 filter 与 page-changed 两个回调的共享状态：换页重算
+    // 「本页有没有命中」时用的是最后一次搜索的卡片命中表。
+    {
+        let sw_weak = settings_win_weak.clone();
+        let last_cards: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let last_cards2 = last_cards.clone();
+        let sw_weak2 = sw_weak.clone();
+        settings_win.on_filter_changed(move |q| {
+            if let Some(sw) = sw_weak.upgrade() {
+                apply_settings_filter(&sw, q.as_str(), &last_cards);
+            }
+        });
+        settings_win.on_page_changed(move |_| {
+            if let Some(sw) = sw_weak2.upgrade() {
+                refresh_page_has_cards(&sw, &last_cards2);
+            }
+        });
+    }
+    // --- 主题点选：立即生效并落盘（只动 theme 字段，不带走没「应用」的改动）---
+    {
+        let a = app.clone();
+        let sw_weak = settings_win_weak.clone();
+        let ui_weak = ui.as_weak();
+        let ed_weak = editor.as_weak();
+        settings_win.on_theme_picked(move |idx| {
+            let id = (idx.max(0) as usize).min(THEMES.len() - 1);
+            let mut cfg = Config::load();
+            cfg.conf.theme = THEMES[id].name.to_string();
+            cfg.save();
+            *a.settings.lock().unwrap() = cfg.active();
+            if let (Some(w), Some(sww), Some(ed)) =
+                (ui_weak.upgrade(), sw_weak.upgrade(), ed_weak.upgrade())
+            {
+                apply_theme_all(&w, &sww, &ed, id);
             }
         });
     }
@@ -3239,33 +4881,53 @@ mod tests {
         }
     }
 
-    /// 默认 clip_lines=1 时只显示第一行（0.1.x 也是单行），换行用 ⏎ 标出。
+    /// 短的多行内容：一行装得下就整条显示完，不再因为「源文本有好几行」挂省略号。
     #[test]
-    fn single_line_label_keeps_only_the_first_line() {
-        assert_eq!(make_label(&entry("one\nline"), 1), "one ⏎ …");
-        assert_eq!(make_label(&entry("one"), 1), "one");
+    fn short_multiline_label_fills_the_row_instead_of_eliding() {
+        assert_eq!(make_label(&entry("one\nline"), 1, 480, false), "one ⏎ line");
+        assert_eq!(make_label(&entry("one"), 1, 480, false), "one");
     }
 
+    /// 省略号只在「按这一格容量真的放不下」时出现，而且长度远小于原来的 200 字死上限。
     #[test]
-    fn long_text_is_truncated_at_200_chars() {
+    fn long_text_is_truncated_by_row_capacity() {
         let long = entry(&"x".repeat(300));
-        let l = make_label(&long, 1);
-        assert_eq!(l.chars().count(), 201);
+        let l = make_label(&long, 1, 480, false);
         assert!(l.ends_with('…'));
+        assert!(l.chars().count() < 120, "容量截断不该留到 {} 字", l.chars().count());
+        assert!(!l.contains('⏎'));
+    }
+
+    /// 中文按整角宽算：同样 1 行 2 视觉行，480px 面板装不下 60 个汉字。
+    #[test]
+    fn wide_chars_cost_more_room() {
+        let zh = entry(&"汉".repeat(60));
+        let l = make_label(&zh, 1, 480, false);
+        assert!(l.ends_with('…'));
+        assert!(l.chars().count() <= 55, "汉字每行约 26 字，两行封顶");
     }
 
     #[test]
-    fn multi_line_label_keeps_the_first_n_lines() {
+    fn multi_line_label_keeps_the_first_n_rows() {
         let e = entry("a\nb\nc\nd");
-        assert_eq!(make_label(&e, 3), "a ⏎ b ⏎ c ⏎ …");
-        assert_eq!(make_label(&e, 9), "a ⏎ b ⏎ c ⏎ d");
+        assert_eq!(make_label(&e, 3, 480, false), "a ⏎ b ⏎ c ⏎ d");
+        // 面板拉窄到 120px：容量只剩几十像素，第 4 行放不下要标出来。
+        assert_eq!(make_label(&e, 1, 120, true).chars().last(), Some('…'));
+    }
+
+    /// `clip_lines` 之外还有一行次要文字时，可视行数要少一行。
+    #[test]
+    fn meta_line_costs_one_visible_row() {
+        assert_eq!(label_box(1, 480, false).1, 2);
+        assert_eq!(label_box(1, 480, true).1, 1);
+        assert_eq!(label_box(4, 480, false).1, 4);
     }
 
     #[test]
     fn image_label_is_untouched() {
         let mut e = entry("图片 800x600");
         e.is_image = true;
-        assert_eq!(make_label(&e, 1), "图片 800x600");
+        assert_eq!(make_label(&e, 1, 480, false), "图片 800x600");
     }
 
     #[test]
@@ -3328,7 +4990,7 @@ mod tests {
         let id_b = stored[2].id;
         store.toggle_pin(id_b);
 
-        let (items, ids) = render(&store, "", 0, &Settings::default(), &[], "");
+        let (items, ids) = render(&store, "", 0, &Settings::default(), &[], "", &[]);
         let labels: Vec<String> = items.iter().map(|i| i.label.as_str().to_string()).collect();
         assert_eq!(labels, ["b", "d", "c", "a"]);
         assert_eq!(ids[0], id_b);
@@ -3344,6 +5006,42 @@ mod tests {
         assert_eq!(sep_of(&s), "\n");
         s.sequence_separator = "\t".into();
         assert_eq!(sep_of(&s), "\t");
+    }
+
+    /// 粘贴序列、复制选中、合并成一条共用这一份拼接：顺序就是传进来的顺序
+    /// （多选按勾选先后），分隔符跟着设置走。
+    #[test]
+    fn join_texts_keeps_the_given_order_and_separator() {
+        let a = entry("one");
+        let b = entry("two");
+        assert_eq!(join_texts(&[a.clone(), b.clone()], "\n"), "one\ntwo");
+        assert_eq!(join_texts(&[b, a], " | "), "two | one");
+        assert_eq!(join_texts(&[], "\n"), "");
+        let s = Settings::default();
+        assert_eq!(join_texts(&[entry("x"), entry("y")], sep_of(&s)), "x\ny");
+    }
+
+    /// 勾选标记必须落在自己那一行上（items 与 ids 成对搬运）：错位会让
+    /// 「删除选中」动到没勾的条目。
+    #[test]
+    fn render_marks_only_the_marked_rows() {
+        let dir = std::env::temp_dir().join(format!("snip-render-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.clone(), Policy::default());
+        for t in ["a", "b", "c"] {
+            store.add(t.to_string(), "test");
+        }
+        // 新→旧：c b a，勾中间那条 b
+        let marked_id = store.entries()[1].id;
+        let (items, ids) = render(&store, "", 0, &Settings::default(), &[], "", &[marked_id]);
+        let flags: Vec<bool> = items.iter().map(|i| i.marked).collect();
+        assert_eq!(flags, [false, true, false]);
+        assert_eq!(ids[1], marked_id);
+        // 名单里的 id 已经不存在（别的窗口删掉了）也不能崩，只是没人被勾上
+        let (items, _) = render(&store, "", 0, &Settings::default(), &[], "", &[999_999]);
+        assert!(items.iter().all(|i| !i.marked));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 默认设置的 Policy 必须还是「1000 条 + 去重 + 不过期」，即升级前那套行为。
@@ -3366,6 +5064,166 @@ mod tests {
         assert!(!s.paste_sequence);
         assert_eq!(s.clip_lines, 1);
         assert_eq!((s.panel_width, s.panel_height), (0, 0));
+    }
+
+    /// 设置搜索索引的两端（Rust 关键词表 ↔ .slint 里卡片的 match-index /
+    /// 导航页码）必须对得上：页数、卡数、页归属连续、关键词小写。
+    /// 改了 .slint 里的卡片顺序而不改这里，这条会 FAIL。
+    #[test]
+    fn setting_search_index_is_consistent() {
+        assert_eq!(SETTING_PAGE_KEYS.len(), 9);
+        assert_eq!(SETTING_CARD_KEYS.len(), CARD_PAGE.len());
+        for p in SETTING_PAGE_KEYS.iter().chain(SETTING_CARD_KEYS.iter()) {
+            assert_eq!(*p, p.to_lowercase(), "搜索关键词必须小写: {p}");
+        }
+        for (i, page) in CARD_PAGE.iter().enumerate() {
+            assert!(*page < SETTING_PAGE_KEYS.len(), "card {i} 页码越界");
+        }
+        for p in 0..SETTING_PAGE_KEYS.len() {
+            let in_page: Vec<usize> =
+                (0..CARD_PAGE.len()).filter(|&i| CARD_PAGE[i] == p).collect();
+            assert!(!in_page.is_empty(), "page {p} 没有卡片");
+            assert!(
+                in_page.windows(2).all(|w| w[1] == w[0] + 1),
+                "page {p} 的卡片下标必须连续（.slint 里按页分组声明）: {in_page:?}"
+            );
+        }
+    }
+
+    /// 设置搜索按小写子串命中：中英文关键词都行；空查询 = 不在搜索态。
+    #[test]
+    fn settings_search_matches_by_substring() {
+        // 「正则」应命中显示页的搜索卡（6）和忽略名单卡（4），页 1、2 命中。
+        let (cards, pages) = settings_search_match("正则");
+        assert!(cards[4] && cards[6]);
+        assert!(!cards[0] && !cards[20]);
+        assert!(pages[1] && pages[2]);
+        assert!(!pages[0]);
+        // 英文别名同样命中。
+        let (cards, _) = settings_search_match("regex");
+        assert!(cards[6]);
+        let (cards, _) = settings_search_match("HOTKEY");
+        assert!(cards[10] && cards[11]);
+        // 空查询 / 纯空白 = 全 false（searching 由调用方用 trim 判断）。
+        let (cards, pages) = settings_search_match("  ");
+        assert!(cards.iter().all(|x| !*x) && pages.iter().all(|x| !*x));
+        // 卡命中会把它所在的页一并点亮：查「主题」命中外观卡（14）→ 页 6。
+        let (cards, pages) = settings_search_match("主题");
+        assert!(cards[14] && pages[6]);
+        assert!(!pages[0] && !pages[8]);
+        // 查得到页关键词但没有任何卡片命中（"display" 只在页关键词里）：
+        // 页也要亮，别让导航整个空掉。
+        let (cards, pages) = settings_search_match("display");
+        assert!(pages[2]);
+        assert!(cards.iter().all(|x| !*x));
+    }
+
+    /// 主题的名字要和 THEME_NAMES 对齐（UI 下标直接用这个顺序）。
+    #[test]
+    fn themes_align_with_theme_names() {
+        assert_eq!(THEMES.len(), THEME_NAMES.len());
+        for (t, name) in THEMES.iter().zip(THEME_NAMES.iter()) {
+            assert_eq!(t.name, *name);
+        }
+    }
+
+    /// WCAG 相对亮度（0..1），只用来给主题表把关，不参与渲染。
+    fn luma(hex: u32) -> f64 {
+        let ch = |shift: u32| {
+            let v = ((hex >> shift) & 0xff) as f64 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (hi, lo) = if luma(a) >= luma(b) { (a, b) } else { (b, a) };
+        (luma(hi) + 0.05) / (luma(lo) + 0.05)
+    }
+
+    /// 每套主题的主文字必须读得清（>=7 = WCAG AAA），次要文字兜底 >=3.5。
+    /// 加新配色时被这条挡住的，是「好看但糊」的那一类，所以宁可卡住。
+    #[test]
+    fn theme_text_contrast_is_readable() {
+        for t in THEMES.iter() {
+            assert!(
+                contrast(t.text, t.bg) >= 7.0,
+                "{}: text/bg 对比只有 {:.2}",
+                t.name,
+                contrast(t.text, t.bg)
+            );
+            assert!(
+                contrast(t.dim, t.bg) >= 3.5,
+                "{}: dim/bg 对比只有 {:.2}",
+                t.name,
+                contrast(t.dim, t.bg)
+            );
+            // 输入槽必须比窗体更「凹」，否则搜索框和背景糊成一片。
+            if t.dark {
+                assert!(
+                    luma(t.field) <= luma(t.bg) + 1e-4,
+                    "{}: field 没有比 bg 更暗",
+                    t.name
+                );
+            } else {
+                assert!(
+                    luma(t.field) >= luma(t.bg) - 1e-4,
+                    "{}: field 没有比 bg 更亮",
+                    t.name
+                );
+            }
+        }
+    }
+
+    /// 分层阶梯：卡片（surface）永远抬起于窗体（bg），列表行（alt）和悬停
+    /// （hover）按深浅两个方向排。主界面的通栏 header + 卡片式列表就是靠这条
+    /// 阶梯读出来的，顺序错了界面就糊成一坨。
+    #[test]
+    fn theme_layer_ramp_is_ordered() {
+        for t in THEMES.iter() {
+            let (bg, alt, hover, surface) = (luma(t.bg), luma(t.alt), luma(t.hover), luma(t.surface));
+            assert!(surface > bg, "{}: surface 没比 bg 抬起", t.name);
+            if t.dark {
+                assert!(bg < alt && alt < hover, "{}: 深色层级乱了", t.name);
+            } else {
+                assert!(alt < bg && hover < alt, "{}: 浅色层级乱了", t.name);
+            }
+        }
+    }
+
+    /// 序列行 / 待删行是状态色，必须和它要盖住的普通行底色（alt）拉开，
+    /// 不然「加了序列」这件事在界面上等于没发生。
+    #[test]
+    fn theme_state_colors_are_distinct() {
+        let far = |a: u32, b: u32| -> u32 {
+            let d = |s: u32| (((a >> s) & 0xff) as i32 - ((b >> s) & 0xff) as i32).unsigned_abs() as u32;
+            d(16).max(d(8)).max(d(0))
+        };
+        for t in THEMES.iter() {
+            assert!(
+                far(t.seq, t.alt) >= 18 && far(t.seq, t.bg) >= 18,
+                "{}: seq 和普通行分不开",
+                t.name
+            );
+            assert!(
+                far(t.danger, t.alt) >= 18 && far(t.danger, t.bg) >= 18,
+                "{}: danger 和普通行分不开",
+                t.name
+            );
+        }
+    }
+
+    /// 深色是这套界面主打：至少 7 套深色，且名单里第一个必须是深色（未识别
+    /// 主题时回退下标 0，回退到的必须是默认那套深色）。
+    #[test]
+    fn dark_theme_lineup_is_kept() {
+        assert!(THEMES.iter().filter(|t| t.dark).count() >= 7);
+        assert!(THEMES[0].dark);
+        assert!(!THEMES[THEMES.len() - 1].dark);
     }
 }
 

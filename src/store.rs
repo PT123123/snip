@@ -455,6 +455,43 @@ impl Store {
         None
     }
 
+    /// 走「撤销」路径的删除：条目从列表里摘出来，但**位图文件先不删**。
+    /// 磁盘上的 `.bin`/`_t.png` 要等撤销作废（`discard_files`）才真删——否则
+    /// 用户点撤销恢复回来的图片条目只剩一个空引用。
+    /// 调用方要**在动手摘之前**用 `entries()` 记好每条的原下标，撤销时交给
+    /// `restore`；一边摘一边取下标会把靠后的条目越摘越靠前。
+    pub fn detach(&self, id: u64) -> Option<Entry> {
+        let mut e = self.entries.lock().unwrap();
+        let pos = e.iter().position(|x| x.id == id)?;
+        Some(e.remove(pos))
+    }
+
+    /// 把 `detach` 摘走的条目按 `(原下标, 条目)` 放回列表。
+    ///
+    /// 按记录的**原始下标从小到大**插回去：删掉中间几条之后，靠后那条的原始
+    /// 下标正是「前面几条都归位之后」该站的位置；反过来先插靠后的会把靠前的
+    /// 顶偏，恢复出来的顺序就和删除前不一样。已经存在的 id 跳过
+    /// （撤销前用户可能刚又复制了同一条内容，不能变出两条）。
+    pub fn restore(&self, items: &[(usize, Entry)]) {
+        let mut ordered: Vec<(usize, Entry)> = items.to_vec();
+        ordered.sort_by_key(|(pos, _)| *pos);
+        let mut e = self.entries.lock().unwrap();
+        for (pos, entry) in ordered {
+            if e.iter().any(|x| x.id == entry.id) {
+                continue;
+            }
+            let at = pos.min(e.len());
+            e.insert(at, entry);
+        }
+    }
+
+    /// 撤销作废（被新动作顶掉、或用户点了「×」）时补删 `detach` 留下的文件。
+    pub fn discard_files(&self, entries: &[Entry]) {
+        for e in entries {
+            self.delete_image_files(e);
+        }
+    }
+
     pub fn clear_unpinned(&self) {
         let mut e = self.entries.lock().unwrap();
         let dropped: Vec<Entry> = e.iter().filter(|x| !x.pinned).cloned().collect();
@@ -1037,6 +1074,40 @@ mod tests {
         s.set_policy(Policy::default());
         s.save();
         assert!(!crate::win32::is_encrypted(&fs::read(dir.join("history.json")).unwrap()));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// 撤销的底座：摘走中间两条再按记录的下标放回去，顺序必须和摘之前一致。
+    /// 图片的位图文件在 `detach` 之后必须还在（撤销要拿回来），
+    /// 作废（`discard_files`）之后才真删。
+    #[test]
+    fn detach_restore_and_discard_files() {
+        let (s, dir) = temp_store(Policy::default());
+        for t in ["a", "b", "c", "d"] {
+            add(&s, t);
+        }
+        let img = s.add_image(&fake_image(4, 4), "test").unwrap();
+        let before = s.entries(); // 新→旧：图片 d c b a
+        assert_eq!(before.len(), 5);
+
+        let snap: Vec<(usize, Entry)> = [(1usize, before[1].id), (2, before[2].id)]
+            .into_iter()
+            .map(|(pos, id)| (pos, s.detach(id).unwrap()))
+            .collect();
+        assert_eq!(s.entries().len(), 3);
+        s.restore(&snap);
+        let order = |v: &[Entry]| v.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(order(&s.entries()), order(&before));
+        // 同一份快照撤销两次不能变出同 id 的两条
+        s.restore(&snap);
+        assert_eq!(s.entries().len(), 5);
+
+        let bin = dir.join(format!("img/{}.bin", img.id));
+        assert!(bin.exists());
+        s.detach(img.id).unwrap();
+        assert!(bin.exists(), "detach 只摘列表，文件要留给撤销");
+        s.discard_files(&[img.clone()]);
+        assert!(!bin.exists(), "作废后才真删");
         let _ = fs::remove_dir_all(dir);
     }
 

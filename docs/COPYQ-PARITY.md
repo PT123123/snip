@@ -1,4 +1,4 @@
-# CopyQ 功能对照（snip 0.1.2）
+# CopyQ 功能对照（snip 0.1.2 起草，0.1.6 落标签/命令，0.1.8 落多选与合并并发版）
 
 这一轮把 [CopyQ](https://github.com/hluk1/copyq) 的功能集也搬进 snip：`Settings` 新增 8 项，全部默认关闭，
 和 Ditto 那一轮共用同一道总闸（`Config::active()`），关着的时候运行行为和 0.1.2 加 CopyQ 之前完全一致。
@@ -67,6 +67,34 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
   把动作投递给常驻实例，走文件而不是命名管道——不引新依赖，也不用处理管道权限。
   `show`/`hide`/`toggle`/`add`/`monitor`/`tab` 经信箱执行；`count`/`list`/`read` 直接读磁盘当前标签，不叫醒常驻实例。
 
+### 多选与合并（CopyQ 的 multi-select / Copy / Merge into one item）
+
+| CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
+|---|---|---|---|
+| 勾选多条一起动作（多选模式） | `multi_select` | 组织 | [src/main.rs:3342](src/main.rs#L3342) `toggle_multi`，顶栏 ☑ [src/main.rs:1058](src/main.rs#L1058) |
+| 单击/空格勾选，Ctrl+A 全选当前一屏 | `multi_select` | — | [src/main.rs:3358](src/main.rs#L3358) `toggle_mark`、[src/main.rs:3378](src/main.rs#L3378) `mark_all` |
+| 复制选中（写剪贴板，不收起面板） | `multi_select` | — | [src/main.rs:3492](src/main.rs#L3492) `copy_marked` |
+| Merge into one item（多条并成一条） | `multi_select` | — | [src/main.rs:3466](src/main.rs#L3466) `merge_marked`，拼接走 [src/main.rs:2458](src/main.rs#L2458) `join_texts` |
+| 批量删除 | `multi_select`（+ `confirm_delete`） | — | [src/main.rs:3446](src/main.rs#L3446) `delete_ids` |
+| 撤销这次删除/合并 | — | — | [src/main.rs:3510](src/main.rs#L3510) `undo_last` + [src/store.rs:463](src/store.rs#L463) `detach`/`restore` |
+
+和 CopyQ 的差别说清楚：
+
+- **勾选名单是「这一轮的」**。退出多选（Esc 或「退出多选」）就清空；切标签也清空——名单和撤销快照记的都是
+  id，跨标签留着会把另一个标签里的同序号条目当成目标。
+- **「全选」只勾当前看得见的那些行**（搜索/筛选后的结果），不是整份历史。看不见的条目被一起删掉是最难发现的事故。
+- **合并的顺序 = 勾选的先后**，不是列表顺序；分隔符沿用「序列分隔符」那一个设置（[src/main.rs:2440](src/main.rs#L2440) `sep_of`），
+  和粘贴序列粘出来的串完全一致——由 `join_texts_keeps_the_given_order_and_separator` 钉住。
+- **合并只搬文本**。剪贴板一次装不下一批位图，勾多条时一律按各条 `text` 拼接（图片条目拼进去的是
+  「图片 800x600」这行描述，和 Ctrl+单击序列那套取舍一样）。
+- **删除/合并留一条退路，且只留最近一条**。浮条写在动作条下面（不进顶栏），文案就是这次动作的反面
+  （「已删除 3 条」「已把 4 条合并成一条」），点「撤销」按删除前记下的原下标放回原位。
+  位图文件在这条退路作废（点 ×、或被下一次删除/合并顶掉）之后才真删，
+  所以撤销回来的图片条目不是空引用——`detach_restore_and_discard_files` 分别钉了这两半。
+  放回顺序由 [src/store.rs:475](src/store.rs#L475) `restore` 按原下标**从小到大**插入；先插靠后的会把靠前的顶偏，
+  测试直接比恢复后的 id 序列。
+- 关掉 `multi_select` = 顶栏没有 ☑、单击行为回到「只选中不粘贴」，一个键都不多吃。
+
 ## 实测门（真跑，不是离线断言）
 
 release 编成 GUI 子系统，命令行输出要能看见得先接上父控制台
@@ -81,7 +109,7 @@ release 编成 GUI 子系统，命令行输出要能看见得先接上父控制�
 - 临时把 `enabled` + `cli_control` 打开后 `snip.exe show` 写出 `ctl.txt`，内容就是 `<epoch>\n<verb>`，与常驻实例消费格式一致（测完已把 `settings.json` 原样还原）。
 - 信箱线格式抽成了单一入口 [`Config::parse_ctl`](src/config.rs#L383)，生产端（`send_ctl`）和消费端（`main.rs` 的 `take_ctl`）都走它，改一边就 FAIL；由 `ctl_wire_format_roundtrips_and_expires` 钉住新鲜取回 / 10 秒过期丢弃 / 非时间戳首行不认。
 - 加密往返、多标签往返、附注落盘、`move_to_tab`、命令旗标往返、视图隐藏退化匹配：都在单测里钉住
-  （`cargo test` 63 项，见 [src/store.rs](src/store.rs) 尾部与 [src/config.rs](src/config.rs) 尾部）。
+  （`cargo test` 78 项，见 [src/store.rs](src/store.rs) 尾部与 [src/config.rs](src/config.rs) 尾部）。
 
 ## 明确没做的
 
@@ -89,7 +117,7 @@ release 编成 GUI 子系统，命令行输出要能看见得先接上父控制�
 |---|---|
 | JavaScript 脚本引擎（`copyq` API、标签页脚本、命令 Import/Export 脚本） | snip 的定位是「比 Ditto 小一个量级」的常驻工具，不养一个内嵌 JS VM。自动化走 `commands` 的命令行（`{}` 换临时文件）已经覆盖「复制后触发外部程序」这条主用法 |
 | X11 的 primary / clipboard 双选择集 | 只在 Linux 有意义；snip 是 Windows 专用 |
-| Qt 样式表 / 主题皮肤、系统托盘通知 | snip 用 Slint 的 fluent-dark 固定皮肤，没有 Qt 主题层；托盘通知不是这套「单窗口 + 托盘」形态的交互 |
+| Qt 样式表 / 主题皮肤、系统托盘通知 | snip 没有 Qt 那层皮肤：皮肤是 Slint 的 fluent style，深浅在运行期推给 `Palette.color-scheme`，另有 9 套自绘配色（深色 8 + 浅色 1，见 [APPEARANCE.md](APPEARANCE.md)）——能换色，但没有 CopyQ 那种吃任意 `.qss` 的扩展面。托盘通知不是这套「单窗口 + 托盘」形态的交互 |
 | Session（保存/恢复一整套标签与内容快照） | 与 snip 的「JSON 历史 + 导出/导入 + 备份」重叠；导出/导入已经能搬运整份状态，不再单立一份 session 格式 |
 | 目录同步 / 网络共享历史 | 涉及多机一致性与凭据，超出个人剪贴板管理器的边界；真要跨机同步，把数据目录设成便携模式放同一网盘即可（`portable` / `profile` 已支持换目录） |
 | 全局「粘贴为纯文本 / 富文本」二次编码 | CopyQ 靠 Qt 的 MIME 树做富文本往返；snip 的存储是文本 + 图片位图 + 文件列表三通道，没有富文本 MIME 树可编码 |

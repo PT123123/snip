@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 /// `false`/空/0 一律等于「snip 升级前的行为」，这样老用户升级后不会突然被
 /// 改变捕获、显示或粘贴方式。`always_on_top`/`hide_on_blur` 是已有的核心
 /// 交互（不是新增功能），所以保持 true。
+/// 唯一的例外是「改某一条的内容」（F2 / 右键「编辑内容」）：那是剪贴板管理器的
+/// 基本动作，藏着等于没有，所以直接常驻、不做开关。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -86,14 +88,17 @@ pub struct Settings {
     pub slot_hotkeys: bool,
 
     // --- 条目组织 ---
-    /// F2 / 右键菜单编辑条目内容（Ditto「Edit Clip」）。
-    pub edit_clips: bool,
+    // 编辑条目内容（Ditto「Edit Clip」）不设开关：F2 和右键菜单常驻，
+    // 图片条目没有可编辑的文本，菜单里那一行自己会藏起来。
     /// 右键菜单与列表支持标签（Ditto 的 Groups 在此落地为轻量标签）。
     pub tags_enabled: bool,
     /// 主窗口与托盘提供「新建文本片段」（Ditto「New Clip」）。
     pub new_clip: bool,
     /// 删除前要求再按一次确认（Ditto「Delete with prompt」）。
     pub confirm_delete: bool,
+    /// 主界面上的多选模式：勾出若干条后一起复制/合并/删除（CopyQ 的多选 + Merge）。
+    /// 关 = 顶栏不出现 ☑ 按钮，列表的单击行为完全不变。
+    pub multi_select: bool,
     /// 右键菜单把条目另存到数据目录的 exports/ 下（Ditto「Export to file」）。
     pub save_clip_file: bool,
     /// 右键菜单用默认浏览器搜索选中内容（Ditto「Google/Web search」）。
@@ -143,7 +148,21 @@ pub struct Settings {
     /// 允许 `snip.exe show|hide|toggle|add|count|read|monitor|tab` 控制常驻实例
     /// （CopyQ 的 command line）。
     pub cli_control: bool,
+
+    // --- 外观 ---
+    /// 界面主题，取值见 [`THEME_NAMES`]。未知值/空串一律按 "dark" 处理——
+    /// 老配置文件里没有这个字段（serde 补空串），不能因此丢掉面板。
+    pub theme: String,
 }
+
+/// 主题名单，下标即 SettingsWindow 主题选择块（match-index）的下标，
+/// 两边顺序必须一致（`theme_survives_master_switch_off` 等测试钉住行为）。
+/// 前两个（dark/black）是 0.1.x 就有的深色，暖沙（唯一浅色）排在最后，
+/// 中间是 0.1.7 补的深色套系——设置页色块就按「深色一片 + 浅色收尾」呈现。
+/// 配置里存的是名字，所以调整顺序不会让老配置认错主题。
+pub const THEME_NAMES: [&str; 9] = [
+    "dark", "black", "navy", "teal", "moss", "plum", "espresso", "contrast", "warm",
+];
 
 /// 一条 CopyQ 风格的自动命令。
 ///
@@ -270,10 +289,10 @@ impl Default for Settings {
 
             slot_hotkeys: false,
 
-            edit_clips: false,
             tags_enabled: false,
             new_clip: false,
             confirm_delete: false,
+            multi_select: false,
             save_clip_file: false,
             web_search: false,
             tray_clip_count: 0,
@@ -297,6 +316,8 @@ impl Default for Settings {
             skip_excluded_formats: false,
             encrypt_history: false,
             cli_control: false,
+
+            theme: "dark".to_string(),
         }
     }
 }
@@ -425,12 +446,13 @@ impl Config {
             self.conf.clone()
         } else {
             let mut d = Settings::default();
-            // 这三项是 snip 0.1.x 就有的既有偏好，不属于「Ditto 功能集」，
-            // 关掉总开关也要照常生效。
+            // 这四项不属于「Ditto 功能集」：前三项是 0.1.x 就有的既有偏好，
+            // 主题是纯外观选择——关掉总开关也要照常生效。
             d.max_entries = self.conf.max_entries;
             d.launch_at_startup = self.conf.launch_at_startup;
             d.toggle_hotkey = self.conf.toggle_hotkey.clone();
             d.store_images = self.conf.store_images;
+            d.theme = self.conf.theme.clone();
             d
         }
     }
@@ -481,6 +503,15 @@ fn sanitize_profile(name: &str) -> String {
 }
 
 impl Settings {
+    /// 主题下标（`THEME_NAMES` 的下标）。未知值/空串回退 0（深色），
+    /// 老配置文件没有 theme 字段时 serde 给的是空串。
+    pub fn theme_id(&self) -> usize {
+        THEME_NAMES
+            .iter()
+            .position(|n| *n == self.theme)
+            .unwrap_or(0)
+    }
+
     /// 把多行文本框的内容按行拆成列表（忽略空行与首尾空白）。
     pub fn parse_lines(text: &str) -> Vec<String> {
         text.lines()
@@ -850,6 +881,40 @@ mod tests {
         s.hide_pattern = "tok(".into();
         assert!(s.hides("my tok( value"));
         assert!(!s.hides("no match here"));
+    }
+
+    /// 总开关关掉时，主题这种纯外观偏好必须照常生效，其余新功能仍全默认。
+    #[test]
+    fn theme_survives_master_switch_off() {
+        let mut conf = Settings::default();
+        conf.theme = "warm".into();
+        let a = Config {
+            enabled: false,
+            conf,
+        }
+        .active();
+        assert_eq!(a.theme, "warm");
+        // 下标从 THEME_NAMES 现推，别写死「第几个」——主题名单会加长、会调顺序。
+        assert_eq!(
+            a.theme_id(),
+            THEME_NAMES.iter().position(|n| *n == "warm").unwrap()
+        );
+    }
+
+    /// 未知/空主题名（老配置补出来的空串、手改 json 写错值）一律回退深色，
+    /// 下标必须落在 THEME_NAMES 范围内，别让 UI 越界。
+    #[test]
+    fn unknown_theme_falls_back_to_dark() {
+        let mut s = Settings::default();
+        assert_eq!(s.theme_id(), 0);
+        s.theme = String::new();
+        assert_eq!(s.theme_id(), 0);
+        s.theme = "solarized".into();
+        assert_eq!(s.theme_id(), 0);
+        for (i, name) in THEME_NAMES.iter().enumerate() {
+            s.theme = (*name).into();
+            assert_eq!(s.theme_id(), i);
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 `clip_lines`（1 行）和 `paste_delay_ms`（60 毫秒），它们等于升级前写死的行为，不算开了功能。
 另有一道总闸，不勾的话 snip 的运行行为和加这批功能之前完全一致。
 
-> 之后的 CopyQ 那一轮又加了 8 项、第 8 个「标签与命令」标签页，`Settings` 现在共 56 项。CopyQ 功能的对照见 [COPYQ-PARITY.md](docs/COPYQ-PARITY.md)。
+> 之后的 CopyQ 那一轮又加了 8 项、第 8 个「标签与命令」标签页。0.1.7 把 `edit_clips` 撤了
+> （编辑条目改成常驻），`Settings` 现在实测 56 项。CopyQ 功能的对照见 [COPYQ-PARITY.md](docs/COPYQ-PARITY.md)。
 
 不搬的那些写在下面「明确没做的」一节，含理由。
 
@@ -46,7 +47,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:1259](src/main.rs#L1259) `Matcher::build`，[src/main.rs:1343](src/main.rs#L1343) `render` 过滤列表 |
 | 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:1514](src/main.rs#L1514) |
 | 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动 |
-| 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | |
+| 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | 行文案按「这一格放得下多少」填，见 [APPEARANCE.md](APPEARANCE.md) |
 | 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | |
 | Format Filter（文本/图片/文件筛选） | `type_filter` | 显示与搜索 | 主界面 chips |
 | Special Paste 变换菜单 | `special_paste` | 显示与搜索 | [src/transform.rs:31](src/transform.rs#L31) 的 15 项，进右键菜单 |
@@ -70,7 +71,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Ditto 功能 | snip 开关 | 标签页 |
 |---|---|---|
 | Sticky / Never Auto Delete | 置顶（右键「置顶」）：豁免过期/上限，并在列表里排到最前 | 无独立开关 |
-| Edit Clip 内容 | `edit_clips`（另有 F2） | 条目 |
+| Edit Clip 内容 | 无开关（0.1.7 撤了 `edit_clips`）：F2 + 右键「编辑内容」常驻，图片行自己不出现 | 条目 |
 | 分类 / Quick Access Groups | `tags_enabled`（右键设置标签） | 条目 |
 | New Clip（手写一条片段） | `new_clip`（另有 Ctrl+N、托盘项） | 条目 |
 | 删除确认 | `confirm_delete`（按两次 Delete） | 条目 |
@@ -195,6 +196,15 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 - 右键「置顶」后那条是否立刻升到列表第一行（`render` 的稳定排序，单测 `pinned_entries_sort_to_the_top` 钉住了顺序与 id 对应关系）。
 - 新图标（2026-10-24 重画）在任务栏/托盘/Alt-Tab 里是否还认得出是剪贴板，暗色底上边缘是否看得清。
 
+多选这一轮（要在设置「组织」里打开「主界面多选」才看得见），同样只能眼睛验：
+- 顶栏 ☑ 点亮后面板有没有多出「动条」那一条（列表下面一排按钮），关掉设置后是否完全恢复原样。
+- 单击一行是否变成打勾（行首方框 + 一圈强调色描边），双击不再粘贴；勾两条以上「合并成一条」才点得动。
+- 「复制选中」去别处 Ctrl+V，贴出来的是按勾选顺序、用序列分隔符拼的那一串，而且面板没收起。
+- 「删除选中」/「合并成一条」之后浮条是否出现，点「撤销」删掉的几条回到**原来的位置和顺序**（图片条目也要还在）。
+- 多选模式里空格勾当前行、Ctrl+A 全选当前一屏、Enter 贴已选、Esc 先退多选再收面板——
+  以及此时搜索框打不出空格（空格被模式吃了）。
+- 底栏右侧的按键提示是否跟着模式换词。
+
 ## 图标：外廓就是剪贴板本身
 
 `tools/make_icon.py` 重画了一版：形状是主因，配色是被形状逼着改的。
@@ -220,11 +230,28 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ## 版本
 
-仍是 **0.1.2**：没 bump 版本号，没发版。**已装机**（2026-10-23 23:28）：
+### 0.1.8（2026-10-24 发版）
+
+本轮把 0.1.6 ~ 0.1.8 一起发出去：0.1.6 是标签页 + 自动命令那批 CopyQ 功能，0.1.7 是 9 套主题与通栏三段
+外观（见 [APPEARANCE.md](APPEARANCE.md)），0.1.8 是主界面多选与合并（见 [COPYQ-PARITY.md](COPYQ-PARITY.md#多选与合并copyq-的-multi-select--copy--merge-into-one-item)）。
+
+- 版本号 `0.1.8`，唯一来源是 `Cargo.toml`；`build.rs` 写 `version.h`，`snip.rc` 把同一个数字打进 PE 资源，
+  装机后从产物回读 `FileVersion/ProductVersion = 0.1.8.0` 才算数。
+- 出包：2026-10-24 20:59 `cargo build --release`，`target/release/snip.exe` 与部署目录
+  `C:\workshop\snip-0.1.8\snip.exe` sha256 逐字节相同（`2b6f994ecf1f5bb8…`，10128384 字节）。
+- 装机：按 PID 停掉旧实例（0.1.7，PID 83460），起 `C:\workshop\snip-0.1.8\snip.exe` → PID 93544 持续存活。
+- 测试：`cargo test --release` 78 passed / 0 failed。
+- 真跑门 `tools/live_smoke.ps1`：第二轮 `GATE=PASS`（alive / staysOpen / closedByHide / reopens 全 True，WER 0 条）。
+  第一轮 `staysOpen=False` **不是回归**：那一轮的 `show+8s` 行 `FG=pid77236` 说明前台被别的进程抢走，
+  而 `hide_on_blur` 默认开，看门狗按设计把面板收起了。判这道门时先看每行的 `FG=` 是不是 snip 自己的 pid。
+
+### 历史：Ditto 那一轮出包时（0.1.2）
+
+当时 **仍是 0.1.2**：没 bump 版本号，没发版。**已装机**（2026-10-23 23:28）：
 `just deploy` 出包后拷进版本化的部署目录，目标文件与 `target/release/snip.exe`
 sha256 一致（`5926552f…`，9822208 字节），实例 PID 64960 起来后 15s 仍存活、WER 无 snip 崩溃事件。
 要正式发版时说一声，整条链一次跑完。
 
-**这轮之后没再装机**：`target/release/snip.exe` 已是 2026-10-24 00:57 的 `8e431e4e…`（9842176 字节，
-含置顶排序 + 菜单跟随鼠标 + 新图标），而部署目录里的 0.1.2 包仍是上面那个 10-23 的 `5926552f…`。
-你手上跑的还是旧包，要看新图标得先 `just deploy`。
+那之后又过了几轮没装机：`target/release/snip.exe` 到 2026-10-24 00:57 已是 `8e431e4e…`（9842176 字节，
+含置顶排序 + 菜单跟随鼠标 + 新图标），而部署目录里那个 0.1.2 包仍是 10-23 的 `5926552f…`。
+这个落差在 0.1.8 发版时补齐（见上）。
