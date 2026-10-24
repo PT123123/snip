@@ -1,4 +1,4 @@
-# CopyQ 功能对照（snip 0.1.2 起草，0.1.6 落标签/命令，0.1.8 落多选与合并并发版）
+# CopyQ 功能对照（snip 0.1.2 起草，0.1.5 之后攒在工作树里，随 0.1.8 一起发版）
 
 这一轮把 [CopyQ](https://github.com/hluk1/copyq) 的功能集也搬进 snip：`Settings` 新增 8 项，全部默认关闭，
 和 Ditto 那一轮共用同一道总闸（`Config::active()`），关着的时候运行行为和 0.1.2 加 CopyQ 之前完全一致。

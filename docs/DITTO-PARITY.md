@@ -232,8 +232,10 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ### 0.1.8（2026-10-24 发版）
 
-本轮把 0.1.6 ~ 0.1.8 一起发出去：0.1.6 是标签页 + 自动命令那批 CopyQ 功能，0.1.7 是 9 套主题与通栏三段
-外观（见 [APPEARANCE.md](APPEARANCE.md)），0.1.8 是主界面多选与合并（见 [COPYQ-PARITY.md](COPYQ-PARITY.md#多选与合并copyq-的-multi-select--copy--merge-into-one-item)）。
+发版号 0.1.8，把 0.1.5 之后攒在工作树里的三轮一起发出去：CopyQ 那批开关（标签页 / 附注 / 自动命令 / 隐私与控制，
+见 [COPYQ-PARITY.md](COPYQ-PARITY.md)）、9 套主题与通栏三段外观（见 [APPEARANCE.md](APPEARANCE.md)），
+以及本轮的主界面多选与合并。git 里 0.1.6、0.1.7 没有各自的提交（HEAD 一直停在 0.1.5 的 `a66173b`），
+所以这里只按功能归属写，不再断言哪个功能落在 0.1.6 还是 0.1.7。
 
 - 版本号 `0.1.8`，唯一来源是 `Cargo.toml`；`build.rs` 写 `version.h`，`snip.rc` 把同一个数字打进 PE 资源，
   装机后从产物回读 `FileVersion/ProductVersion = 0.1.8.0` 才算数。
