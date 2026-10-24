@@ -241,11 +241,15 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
   装机后从产物回读 `FileVersion/ProductVersion = 0.1.8.0` 才算数。
 - 出包：2026-10-24 20:59 `cargo build --release`，`target/release/snip.exe` 与部署目录
   `C:\workshop\snip-0.1.8\snip.exe` sha256 逐字节相同（`2b6f994ecf1f5bb8…`，10128384 字节）。
-- 装机：按 PID 停掉旧实例（0.1.7，PID 83460），起 `C:\workshop\snip-0.1.8\snip.exe` → PID 93544 持续存活。
 - 测试：`cargo test --release` 78 passed / 0 failed。
-- 真跑门 `tools/live_smoke.ps1`：第二轮 `GATE=PASS`（alive / staysOpen / closedByHide / reopens 全 True，WER 0 条）。
+- 真跑门 `tools/live_smoke.ps1`（跑的是 `target/release/snip.exe`，与部署包同哈希，测的就是发出去那份）：
+  第二轮 `GATE=PASS`（alive / staysOpen / closedByHide / reopens 全 True，WER 0 条）。
   第一轮 `staysOpen=False` **不是回归**：那一轮的 `show+8s` 行 `FG=pid77236` 说明前台被别的进程抢走，
   而 `hide_on_blur` 默认开，看门狗按设计把面板收起了。判这道门时先看每行的 `FG=` 是不是 snip 自己的 pid。
+- 装机的顺序坑（这轮踩过）：这道门自己会走 `src/single.rs` 的交接协议 —— 它起的实例把常驻等退，
+  `finally` 又按 PID 杀掉自己那个，于是本机一个 snip 都不剩。所以**先跑门、后装机**。
+  实际收尾序列：停旧 0.1.7（PID 83460，按 PID）→ 起 0.1.8（PID 93544）→ 两轮门 → 93544 被交接等退 →
+  重新起 `C:\workshop\snip-0.1.8\snip.exe`（PID 72512，存活），`snip count` 从盘上读回 65 条，历史没丢。
 
 ### 历史：Ditto 那一轮出包时（0.1.2）
 

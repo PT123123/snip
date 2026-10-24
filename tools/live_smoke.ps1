@@ -4,6 +4,11 @@
 #   1. show 之后面板可见，并且 4s、8s 后仍然可见 —— 失焦看门狗不能把刚打开的面板自己收掉；
 #   2. hide 之后那块面板的 HWND 从可见集合里消失 —— 收起走的是新的 hide()（先 invoke_close_menus 再 hide）；
 #   3. 全程进程活着、WER 没有 snip 崩溃事件。
+# 两个坑：
+#   - staysOpen=False 常常不是回归：hide_on_blur 默认开着，别的应用在这 8 秒里抢走前台，
+#     看门狗就按设计把面板收了。判红前先读每行末尾的 FG=pid 是不是 snip 自己。
+#   - 这道门走的是单实例交接：它起来的实例会让本机原常驻实例退场，脚本 finally 又把自己的
+#     杀掉，所以跑完这台机器就没有 snip 在跑了。发版链要先跑门、后装机起 exe。
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tools\live_smoke.ps1
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot '..\target\release\snip.exe'
