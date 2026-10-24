@@ -6,9 +6,9 @@
 
 use std::cell::RefCell;
 
-use windows::core::{w, BOOL, PCWSTR, PWSTR};
+use windows::core::{w, BOOL, PCSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GlobalFree, HLOCAL, HANDLE, HWND, LPARAM, LocalFree, POINT, RECT,
+    CloseHandle, GlobalFree, HLOCAL, HANDLE, HMODULE, HWND, LPARAM, LocalFree, POINT, RECT,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -17,6 +17,7 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
@@ -513,6 +514,52 @@ pub fn clipboard_marked_private() -> bool {
     fmt != 0 && unsafe { IsClipboardFormatAvailable(fmt).is_ok() }
 }
 
+/// 原生弹出菜单（托盘右键那一份）的深浅。
+///
+/// 托盘菜单不是 Slint 画的：Slint 的 SystemTrayIcon 走 winit 后端交给 muda，
+/// muda 直接调 `TrackPopupMenu`，所以它的底色只认**进程**在 uxtheme 里的深浅模式，
+/// `apply_theme_all` 灌的那些颜色变量对它无效。`SetPreferredAppMode`（序数 135）
+/// 和 `FlushMenuThemes`（136）都是未公开的，没有导出名，只能按序数取地址。
+/// 取不到（系统太老或 uxtheme 改了）就当没这条，菜单保持系统默认外观。
+/// 返回值只表示「这次真的改了」，供调用方在日志里交代。
+pub fn set_native_menus_dark(dark: bool) -> bool {
+    // 0=跟随系统 1=强制浅色 2=强制深色。这里永远显式钉死，不跟随系统：
+    // 用户选的是 snip 里的主题，不是 Windows 的深浅开关。
+    const FORCE_LIGHT: i32 = 1;
+    const FORCE_DARK: i32 = 2;
+
+    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemes = unsafe extern "system" fn();
+
+    let Ok(uxtheme) = (unsafe { LoadLibraryW(w!("uxtheme.dll")) }) else {
+        return false;
+    };
+    let Some(set_app_mode) = (unsafe { ordinal::<SetPreferredAppMode>(uxtheme, 135) }) else {
+        return false;
+    };
+    unsafe {
+        // 这个未公开函数在 1809 上的返回值不可信（有观察报到的是垃圾），
+        // 所以只当成「调到了」的信号，不因它决定要不要刷菜单。
+        let _ = set_app_mode(if dark { FORCE_DARK } else { FORCE_LIGHT });
+        // 已经建好的 HMENU 带着旧的绘制缓存，不刷这一次要等下次进程启动才变。
+        if let Some(flush) = ordinal::<FlushMenuThemes>(uxtheme, 136) {
+            flush();
+        }
+    }
+    true
+}
+
+/// 按导出序号取函数指针（未公开 API 只有 `MAKEINTRESOURCE` 这一种取法）。
+///
+/// # Safety
+/// `T` 必须是该序号真实的调用约定与签名。
+unsafe fn ordinal<T: Copy>(module: HMODULE, number: usize) -> Option<T> {
+    // 高位字为 0 的 LPCSTR 被系统当作序号而不是字符串指针。
+    let address = unsafe { GetProcAddress(module, PCSTR(number as *const u8)) }
+        .map(|f| f as usize)?;
+    Some(unsafe { std::mem::transmute_copy(&address) })
+}
+
 /// DPAPI 静态加密（当前用户范围，零新依赖）。
 ///
 /// 加一个魔数头，是为了让 `load()` 能一眼分辨「加密的历史」和「升级前留下的
@@ -656,5 +703,24 @@ mod tests {
         assert!(unprotect_bytes(b"[{\"id\":1}]").is_none(), "没魔数头不该当密文解");
         // 有魔数头但后面被截断：解密失败要返回 None，而不是 panic。
         assert!(unprotect_bytes(b"SNIPENC1").is_none());
+    }
+
+    #[test]
+    fn uxtheme_menu_dark_ordinals_exist_on_this_machine() {
+        // 托盘菜单的深浅全靠这两个未公开序数；没了它们这条功能就静默失效，
+        // 所以在这里把「本机到底有没有」钉成一条会 FAIL 的断言，而不是靠肉眼看菜单。
+        let h = unsafe { LoadLibraryW(w!("uxtheme.dll")) }.expect("uxtheme.dll 应能加载");
+        type AppMode = unsafe extern "system" fn(i32) -> i32;
+        type Flush = unsafe extern "system" fn();
+        assert!(
+            unsafe { ordinal::<AppMode>(h, 135) }.is_some(),
+            "uxtheme 序数 135 (SetPreferredAppMode) 缺失"
+        );
+        assert!(
+            unsafe { ordinal::<Flush>(h, 136) }.is_some(),
+            "uxtheme 序数 136 (FlushMenuThemes) 缺失"
+        );
+        assert!(set_native_menus_dark(true), "强制深色应成功");
+        assert!(set_native_menus_dark(false), "强制浅色应成功");
     }
 }

@@ -9,7 +9,10 @@
 #     看门狗就按设计把面板收了。判红前先读每行末尾的 FG=pid 是不是 snip 自己。
 #   - 这道门走的是单实例交接：它起来的实例会让本机原常驻实例退场，脚本 finally 又把自己的
 #     杀掉，所以跑完这台机器就没有 snip 在跑了。发版链要先跑门、后装机起 exe。
-# 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tools\live_smoke.ps1
+#   - 门第 1 条红不一定是回归：本机有常驻抢前台的应用时，加 -NoBlur 换成 hide_on_blur=false 的夹具，
+  #     单钉第 2、3 条（show/hide/reopen 通路 + 不崩），把「谁抢前台」和「功能坏了」分开。
+# 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tools\live_smoke.ps1 [-NoBlur]
+param([switch]$NoBlur)
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot '..\target\release\snip.exe'
 if (-not (Test-Path $exe)) { throw "没有 $exe，先 cargo build --release" }
@@ -17,7 +20,9 @@ if (-not (Test-Path $exe)) { throw "没有 $exe，先 cargo build --release" }
 $smoke = Join-Path $env:TEMP 'snip-live-smoke'
 if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
 New-Item -ItemType Directory -Force -Path (Join-Path $smoke 'snip') | Out-Null
-[System.IO.File]::WriteAllText((Join-Path $smoke 'snip\settings.json'), '{"enabled":true,"conf":{"cli_control":true}}')
+$fixture = '{"enabled":true,"conf":{"cli_control":true}}'
+if ($NoBlur) { $fixture = '{"enabled":true,"conf":{"cli_control":true,"hide_on_blur":false}}' }
+[System.IO.File]::WriteAllText((Join-Path $smoke 'snip\settings.json'), $fixture)
 $env:APPDATA = $smoke
 
 Add-Type -TypeDefinition @'

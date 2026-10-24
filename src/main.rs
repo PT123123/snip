@@ -2687,6 +2687,9 @@ fn apply_theme_all(ui: &AppWindow, sw: &SettingsWindow, editor: &ClipEditor, id:
     paint_theme!(ui, t, idx);
     paint_theme!(sw, t, idx);
     paint_theme!(editor, t, idx);
+    // 托盘右键菜单是 muda 用原生 TrackPopupMenu 画的，只认进程在 uxtheme 里的
+    // 深浅模式，上面灌的 Slint 变量对它无效——得单独钉一次。
+    win32::set_native_menus_dark(t.dark);
 }
 
 // --- 设置搜索 ---
