@@ -56,7 +56,8 @@ pub struct Settings {
     pub preview_pane: bool,
     /// 列表每行显示几行内容（Ditto「Text lines per clip」）。1 = 现有单行。
     pub clip_lines: u32,
-    /// 行内附带来源程序与相对时间（Ditto 的行内描述信息）。
+    /// 行尾那一列画不画「相对时间 · 字数」（Ditto 的行内描述信息，缩成一列后只看得到这两个数）。
+    /// 来源程序不受这个开关管，它在预览条头部那一行。
     pub show_meta: bool,
     /// 给粘贴过的条目加标记（Ditto「Show indicator a clip has been pasted」）。
     pub show_paste_mark: bool,

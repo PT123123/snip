@@ -27,7 +27,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:2278](src/main.rs#L2278) `grab_image` |
+| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4075](src/main.rs#L4075) `grab_image` |
 | 记录复制的文件（CF_HDROP） | `store_files` | 捕获 | [src/store.rs:319](src/store.rs#L319) `add_files` |
 | Ignore Duplicates（重复项上移而非新增） | `keep_duplicates` | 捕获 | `src/store.rs` `add()` 的去重分支，受 `Policy::keep_duplicates` 控制 |
 | Ignore Consecutive Duplicates | `keep_back_to_back_duplicates` | 捕获 | 同上，`Policy::keep_back_to_back` |
@@ -35,21 +35,21 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:2984](src/main.rs#L2984) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:1986](src/main.rs#L1986) `set_capture_paused`，托盘菜单项在 `run_ctl` 附近切换 |
-| 每条目显示来源程序 | `source` 字段 + `show_meta` | 显示与搜索 | 实测抓到 `source: "chatgpt"` |
-| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:1560](src/main.rs#L1560) `run_on_copy` |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:4932](src/main.rs#L4932) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:4866](src/main.rs#L4866) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2132](src/main.rs#L2132) |
+| 每条目显示来源程序 | `source` 字段 + 预览条头部 | 显示与搜索 | 实测抓到 `source: "chatgpt"`；行内不再显示，入口是底部预览窗格那一行 |
+| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3044](src/main.rs#L3044) `run_on_copy` |
 
 ### 显示与搜索（对应 Ditto 的主窗口）
 
 | Ditto 功能 | snip 开关 | 标签页 | 备注 |
 |---|---|---|---|
-| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:1259](src/main.rs#L1259) `Matcher::build`，[src/main.rs:1343](src/main.rs#L1343) `render` 过滤列表 |
-| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:1514](src/main.rs#L1514) |
-| 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动 |
+| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2246](src/main.rs#L2246) `Matcher::build`，[src/main.rs:2443](src/main.rs#L2443) `render` 过滤列表 |
+| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:2993](src/main.rs#L2993) |
+| 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动；头部一行「来源 · 时间 · 字数」是来源唯一的界面入口 |
 | 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | 行文案按「这一格放得下多少」填，见 [APPEARANCE.md](APPEARANCE.md) |
-| 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | |
-| Format Filter（文本/图片/文件筛选） | `type_filter` | 显示与搜索 | 主界面 chips |
+| 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | 本轮起 `show_meta` 只管**行尾那一列**（时间 · 字数）；来源不再挤进行内，改在预览条头部那一行 |
+| Format Filter（文本/图片/文件筛选） | `type_filter` | 显示与搜索 | 主界面贴片 |
 | Special Paste 变换菜单 | `special_paste` | 显示与搜索 | [src/transform.rs:31](src/transform.rs#L31) 的 15 项，进右键菜单 |
 
 ### 粘贴（对应 Ditto 的 Options → Paste）
@@ -59,7 +59,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Load Clipboard Only（不模拟 Ctrl+V） | `copy_only` | 粘贴 | |
 | SendKeys 逐字符打字出去 | `type_paste` | 粘贴 | 绕过禁用粘贴的窗口 |
 | 粘贴后补发回车 | `send_enter` | 粘贴 | Ditto 的 Quick Paste 送 Enter |
-| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:1481](src/main.rs#L1481) |
+| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:2959](src/main.rs#L2959) |
 | Multi Paste（多条按顺序贴完） | `paste_sequence` + `sequence_separator` | 粘贴 | Ctrl+单击加入，Enter 一次贴完 |
 | Send keys delay | `paste_delay_ms`（默认 60ms） | 粘贴 | |
 | Move To Top On Paste | `move_to_top_on_paste` | 粘贴 | |
@@ -135,6 +135,8 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
   要的是「点别的窗口才收起」。
 - **hover**：列表行、标签、筛选 chips、标签 chips、菜单行都有 `has-hover` 变色 + 指针光标；
   行底色还叠了当前选中色与序列色（`main.rs` 的列表行）。
+  （外观收轻那一轮之后：贴片改成「文字变亮 + 2px 强调色横线」，不再变底色；
+  列表行默认不铺色，只有光标/悬停/序列/待删四种状态落色。见 APPEARANCE.md。）
 - **动效**：以上底色/边框统一 `animate` 90~120ms + `easing: ease-out`。
   Slint 的 `animate` 不写 easing 就是线性，线性在 120ms 这一档肉眼是「卡」而不是「慢」。
 - **右键菜单**：
@@ -207,6 +209,10 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ## 图标：外廓就是剪贴板本身
 
+> **这一节已经被 [APPEARANCE.md](APPEARANCE.md) 的「图标：蓝色剪刀」一节取代。**
+> `7e30934` 把图标换成蓝色剪刀（形取自本机 CopyQ，配色与倾角自己定），下面量的是被换掉的那版暖橙剪贴板，
+> 留在文档里是为了记下「外缘不能是深色」这条判据怎么量出来的，不代表现在的图标。
+
 `tools/make_icon.py` 重画了一版：形状是主因，配色是被形状逼着改的。
 
 - 旧版「橙色圆角底板 + 里面一个深棕圆角剪贴板」两层同形，等于白占一圈面积；现在**剪贴板主体撑满画布**，
@@ -229,6 +235,99 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 `.ico` 四档帧与 git 里那份逐帧 md5 全不相同（16/32/64/256 均 changed=True），确认换的是文件不是缓存。
 
 ## 版本
+
+### 0.1.11（2026-10-25 发版）：紧凑行 + 行尾列 + 撤销条自己收
+
+设计输入查的是命令面板/启动器那一类界面和两条老原则（Rams「尽可能少的设计」、
+NN/g 用留白与对齐表达层级 + 瞬时反馈走渐进披露），落到这个主界面上量出来最值钱的是**行高**：
+单行条目钉在 56px，360 高的窗一屏 5 条。
+
+- 「来源 · 时间 · 字数」那一行次要文字改成**行尾右对齐一列**（104px，`ROW_RAIL_W`
+  ↔ `.slint` 的 `RowLayout.rail-w`），只留「时间 · 字数」；标签走贴片筛选，
+  来源挪到**预览条头部那一行**（`preview_meta`）。单行行高 26px（开列 30px），
+  有图片下限 44px。一屏 **5 条 → 11 条**（开列 9 条）。
+- 来源那一处不是原计划：文档先写了「预览面板和右键菜单看得见」，回代码里查发现两处都没画，
+  等于这轮把来源彻底弄丢了——补了预览条头部一行 + 一条门钉住它的形状和「未知来源」。
+- 行高公式从 `.slint` 挪进 Rust 的 `row_height_px()`，界面只吃灌进来的值——
+  滚动定位是「下标 × 行高」，公式写两处迟早漂移。
+- 撤销条 9 秒自动作废（`UNDO_TTL_MS` + `undo_gen` 代号），旧删除挂着的延时不会收掉刚顶上来的新浮条。
+- 预览条以前只在选中变化时刷，而 Slint 的 `current-changed` 只在下标真的变了才发——
+  删掉光标那一条之后下标没动，预览继续显示**已经不存在的那条**。改成界面自己记住下标
+  （`remember_cursor`）、每次 `refresh()` 按 `preview_target` 重取，门是
+  `preview_follows_the_cursor_not_the_change_event`。
+- 设置项「行内显示来源与时间」改叫「行尾显示时间与字数」。
+- 代价：内容列少了 104px，省略号会比以前早出现。
+- 测试：`cargo test` 87 passed / 0 failed（删 1 条旧门、加 7 条版式/时序/来源去处/文档锚点门）。
+  `row_height_and_label_box_agree_with_slint` 的 control **第一次是假绿**（门的字面量 needle 命中了自己），
+  改运行时拼锚点 + 伴生门后才红在预期那句。门与数字见 [APPEARANCE.md](APPEARANCE.md)。
+- 三份 docs 里 47 个 `src/main.rs:行号` 锚点按符号名重新对回代码；其中 2 个本轮改码之前就已错位。
+  这次起它不再靠人眼核对——`doc_line_anchors_still_point_at_their_symbols` 会把每个锚点和它左右两侧
+  反引号里的标识符配对，要求目标行 ±3 行内找得回来；±3 是它承认的盲区（整体漂 1 行它不响）。
+- 发版链（按顺序，每环都是回读的数字，不是计划）：
+  `cargo test` 87 passed / 0 failed → `cargo build --release` 零 warning →
+  产物 `target\release\snip.exe` **10 140 160 字节**、mtime 2026-10-25 06:17:14、
+  `FileVersion`/`ProductVersion` 都回读出 **0.1.11.0**、SHA-256 `b014c0b8…20393` →
+  **先跑真跑门再装机**：`tools\live_smoke.ps1` 打印
+  `RESULT pid=74928 panel=5572940 alive=True staysOpen=True closedByHide=True reopens=True history=True wer=0`、
+  `GATE=PASS`（它按交接协议顶退了本机常驻的 0.1.10 / PID 8428，`finally` 又杀掉自己，所以跑完 `Get-Process snip` 是 0 个）→
+  `just deploy-workshop` 拷进 `C:\workshop\snip-0.1.11\`，**拷贝那份 SHA-256 与 target 那份逐字节相同** →
+  起新 exe 并从进程表回读：PID 29496、`Path=C:\workshop\snip-0.1.11\snip.exe`、Ver 0.1.11.0、
+  WorkingSet 24.3MB、同名进程 0 个（单实例成立）→ 12 秒后独立存活读数
+  CPU +0.047s、WS 24.2MB、`Responding=True` → 历史没丢：`%APPDATA%\snip\history.json` 54 914 字节、
+  读盘解析出 **81 条**。
+- 版本号仍然只改 `Cargo.toml` 一行（0.1.10 → 0.1.11）；界面右下角和托盘那一行小字吃
+  `env!("CARGO_PKG_VERSION")`，不需要另外维护。
+- **顺手纠正一处旧说法**：这一节上面把 0.1.9 和 0.1.10 都写成「发版」，但回仓库读服务端一侧发现
+  它们只做到了「装机」——`git tag` 是空的、GitHub 上只有 `v0.1.8` 一条 release、
+  而 HEAD 的 `Cargo.toml` 停在 0.1.8（0.1.10 一直躺在未提交的工作树里）。
+  也就是说那两轮的门与数字是真的跑过、真的装上了，但**提交、打 tag、出 release 三步没做**。
+  本轮 `v0.1.11` 一个提交把 0.1.8 → 0.1.11 之间所有改动一起带上，
+  它是第一个真正覆盖这三版的公开发布；往后写「发版」必须四步齐（提交 + tag + release + 装机）。
+- 像素观感本轮仍然无证据：装上去之后人眼还没判过 26px 这一行矮不矮、省略号比以前提前多久出现、
+  撤销条 9 秒读不读得完。
+
+### 0.1.10（2026-10-25 装机；提交 / tag / release 迟至 0.1.11 才补）
+
+发版号 0.1.10，只为一件事：0.1.9 装上去后「主界面看不到搜索框」。
+量过才改——9 套主题的 `field`/`bg` 对比 **1.02–1.08**、`border`/`bg` **1.40–1.61**，
+透明底加一条 1.5:1 的 1px 下划线等于没画。搜索框改回直角 1px 描边 + `field` 槽底，
+`border` 色位整体拉到 ≥ 2.2（列表分隔线、底栏细线、设置卡片边、菜单框一起跟着清楚），
+列表上方补一条通栏 1px 细线。色值和门见 [APPEARANCE.md](APPEARANCE.md)「本轮（把搜索框拉回看得见，0.1.10）」。
+
+- 版本号仍只改 `Cargo.toml` 一行；出包后从产物回读 `FileVersion/ProductVersion = 0.1.10.0`。
+- 出包：2026-10-25 04:26 `just deploy-workshop`（`cargo build --release` 2m38s、零 warning），
+  `target/release/snip.exe` 与 `C:\workshop\snip-0.1.10\snip.exe` sha256 逐字节相同
+  （`683ed5e804023931…`，10140160 字节）。
+- 测试：`cargo test` 81 passed / 0 failed（第 81 条是新增的 `theme_input_slot_is_visible`）。
+  这条门做过 control：把 `moss` 的 `border` 退回旧值 `#313d2b`，门红在 `theme_input_slot_is_visible`
+  并报出「moss: border/bg 只有 1.57，1px 细线等于没画」，改回后重新全绿。
+- 真跑门 `tools/live_smoke.ps1` 第一轮 `GATE=PASS`（alive / staysOpen / closedByHide / reopens / history 全 True、wer=0）。
+  这六行的 `FG=` 全程是 pid76956（不是 snip 自己的 pid），面板照样 `staysOpen=True` ——
+  和 0.1.9 那轮「FG 就是自己」不同，这次的「没被收起」不是靠 snip 占着前台撑出来的。
+- 装机顺序照上一轮立的规矩：先跑门。门起的实例把常驻 0.1.9（PID 62500）交接等退，`finally` 又杀掉自己；
+  随后起 `C:\workshop\snip-0.1.10\snip.exe`（PID 8428 存活，WorkingSet 24.4MB），
+  `snip count` 从盘上读回 81 条，历史没丢。
+- 0.1.9 那节记录的 `C:\workshop\snip-0.1.9\snip.exe` 保持原样不动，别拿它当「当前外观」。
+
+### 0.1.9（2026-10-25 装机；提交 / tag / release 迟至 0.1.11 才补）
+
+发版号 0.1.9，发的是「外观收轻」那一轮（见 [APPEARANCE.md](APPEARANCE.md)）：主面板收掉圆角与行底色、
+设置/动作下沉托盘，加上 0.1.8 之后落在工作树里的蓝色剪刀图标与托盘菜单明暗钉住。
+
+- 版本号 `0.1.9` 仍只改 `Cargo.toml` 一行，`build.rs` 生成 `version.h`、`snip.rc` 打进 PE 资源；
+  装机前从产物回读 `FileVersion/ProductVersion = 0.1.9.0`（真读到了，不是推断）。
+- 出包：2026-10-25 03:48 `just deploy-workshop`，`cargo build --release` 2m21s、零 warning；
+  `target/release/snip.exe` 与 `C:\workshop\snip-0.1.9\snip.exe` sha256 逐字节相同
+  （`7527705357d35234…`，10139648 字节）。
+- 测试：`cargo test` 80 passed / 0 failed（0.52s）。
+- 真跑门 `tools/live_smoke.ps1` 第一轮就 `GATE=PASS`：alive / staysOpen / closedByHide / reopens / history 全 True、
+  WER 0 条，且 `show+2s/4s/8s` 三行的 `FG=` 都是它自己的 pid97900 —— 这次没有别的应用抢前台，
+  不需要 `-NoBlur` 夹具。
+- 按上一轮立的顺序**先跑门、后装机**：门起的实例把常驻 0.1.8（PID 16644）交接等退了，`finally` 又杀掉自己，
+  跑完确实一个 snip 都不剩；随后起 `C:\workshop\snip-0.1.9\snip.exe`（PID 62500 存活，WorkingSet 24MB），
+  `snip count` 从盘上读回 81 条，历史没丢。
+- 顺带记一笔落差：`C:\workshop\snip-0.1.8\snip.exe` 在 10-25 00:17 被图标那一轮重新覆盖过（10160640 字节），
+  已经不是 0.1.8 记录里那个 `2b6f994e…`（10128384 字节）。下一轮别再拿 0.1.8 目录里的文件当 0.1.8 的证据。
 
 ### 0.1.8（2026-10-24 发版）
 

@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -63,8 +64,8 @@ slint::slint! {
         in property <color> surface: #282a30;
         in property <color> alt: #232529;
         in property <color> hover: #33363c;
-        in property <color> field: #17181b;
-        in property <color> border: #3a3d45;
+        in property <color> field: #2a2c31;
+        in property <color> border: #555965;
         in property <color> text: #e8eaed;
         in property <color> dim: #9aa0a6;
         in property <color> seq: #24422d;
@@ -76,6 +77,12 @@ slint::slint! {
         public function apply() {
             Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
         }
+    }
+
+    // 主界面布局常量里「Rust 也要拿来算字宽」的那几个，只在这里定义一份。
+    // `row_height_px` / `label_box` 读的是同一个数字；再写一份就是漂移的来处。
+    export global RowLayout {
+        in property <float> rail-w: 104.0; // 行尾「时间 · 字数」列宽
     }
 
     // 设置窗口自己的界面状态：搜索过滤命中结果由 Rust 算好推进来
@@ -112,9 +119,16 @@ slint::slint! {
     component ClipList inherits ScrollView {
         in-out property <[ClipEntry]> model: [];
         in-out property <int> current-item: -1;
-        // Ditto 的「Text lines per clip」：1 = 升级前的单行显示。
-        // 行高整列统一，滚动定位才算得对（逐行不同高度要累积偏移，不值这个复杂度）。
-        in property <int> lines-per-row: 1;
+        // Ditto 的「Text lines per clip」的**结果**：整列统一的行高（逻辑像素）。
+        // 这个值是 Rust 用 `row_height_px()` 按 行数/有没有行尾元数据/有没有图片
+        // 一次算出来的，.slint 里不再自己拼公式——滚动定位的数学是「下标 × 行高」，
+        // 只要这里和 Rust 各写一份公式，两边迟早漂移（漂移的代价是点错行）。
+        in-out property <length> row-height: 26px;
+        // 列表里有没有图片条目：图片行要装 40×40 缩略图，行高下限只能抬到 44px。
+        // 由 Rust 按模型算，和 `row-height` 同一处调用点灌进来。
+        in property <bool> has-image: false;
+        // 缩略图边长：只有列表真有图片时才是 40px，否则 0（那一格整个不声明）。
+        private property <length> thumb-box: root.has-image ? 40px : 0px;
         // 列表为空时的提示文案（搜索无结果 / 历史为空两种），由 AppWindow 按状态给。
         in property <string> empty-hint: "";
         // 多选模式：开着时单击变成「勾选/取消勾选」，双击不再粘贴。
@@ -135,7 +149,6 @@ slint::slint! {
         // 选中项变化要回报给 Rust：预览面板按新选中项取内容。
         callback current-changed(int);
 
-        private property <length> row-height: max(56px, 24px + 16px * max(1, root.lines-per-row));
         private property <int> into-view-item: 0;
         // content-y 沿用 Flickable 约定：0 = 顶，向下滚为负。所以条目的
         // 视口 y = content-y + 下标×行高——符号写反会让定位往反方向滚
@@ -157,11 +170,10 @@ slint::slint! {
 
         VerticalLayout {
             spacing: 0;
-            // 左右各留 8px：卡片不贴着窗体边缘，滚动条也不压在文字上。
+            // 行通栏、左右不留 padding：一圈缩进加上卡片圆角就是「重」的来处。
+            // 内边距全交给行内的 HorizontalLayout（左右各 12px）。
             // 上下**不能**留——下面的滚动定位数学是「下标×行高」，加了内边距
-            // 行位就整体偏了（行间的缝隙改由卡片自己在槽位内缩 2px 出来）。
-            padding-left: 8px;
-            padding-right: 8px;
+            // 行位就整体偏了。
             if root.model.length == 0 && root.empty-hint != "" : VerticalLayout {
                 height: 150px;
                 alignment: center;
@@ -229,44 +241,38 @@ slint::slint! {
                     }
                 }
 
-                // 可见卡片：在槽位里上下各缩 2px，行与行之间露出窗体底色，
-                // 读起来是一颗颗卡片而不是整片条纹。
+                // 平铺行：不缩进、不圆角、不铺行底。默认的行就是窗体底色，
+                // 只有悬停/选中/进序列/待删除这四种状态才落颜色——一层色块
+                // 说的是「这一行现在怎么了」，而不是每行都自带一颗卡片。
                 Rectangle {
-                    y: 2px;
-                    height: parent.height - 4px;
-                    border-radius: 9px;
-                    clip: true;
                     background: index == root.current-item
                         ? Palette.selection-background
                         : (row-hover.has-hover
                             ? Theme.hover
-                            : (item.in-sequence ? Theme.seq : Theme.alt));
+                            : (item.in-sequence ? Theme.seq : transparent));
                     // 悬停进/出、键盘上下移动选中都走这个色变，120ms ease-out 滑过去，
                     // 不再是硬切。animate 不写 easing 会退化成线性（发涩），所以钉死。
                     animate background { duration: 120ms; easing: ease-out; }
 
-                    // 选中行的左侧强调条：3px 圆角竖条，Win11 列表的做法。
+                    // 光标行的左侧强调条：2px 通高竖条，不带圆角。
                     if index == root.current-item : Rectangle {
                         x: 0;
-                        y: 6px;
-                        width: 3px;
-                        height: parent.height - 12px;
-                        border-radius: 2px;
+                        width: 2px;
+                        height: parent.height;
                         background: Palette.accent-background;
                     }
 
-                    // 勾上的行再描一圈强调色边：多选时一眼能扫出哪几条进了名单，
+                    // 勾上的行描一圈强调色边：多选时一眼能扫出哪几条进了名单，
                     // 不用新增主题色（左边那条竖条是「光标在这行」，意义不同）。
                     if item.marked : Rectangle {
                         border-width: 1px;
                         border-color: Palette.accent-background;
-                        border-radius: 9px;
                         background: transparent;
                     }
 
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
+                        padding-left: 12px;
+                        padding-right: 12px;
                         spacing: 9px;
                         alignment: center;
                         // 多选模式的勾选框顶在最前（图片缩略图往后挪一格）：
@@ -274,10 +280,9 @@ slint::slint! {
                         if root.multi-mode : Rectangle {
                             width: 18px;
                             height: 18px;
-                            border-radius: 5px;
                             border-width: 1px;
                             border-color: item.marked ? Palette.accent-background : Theme.border;
-                            background: item.marked ? Palette.accent-background : Theme.field;
+                            background: item.marked ? Palette.accent-background : transparent;
                             animate background { duration: 120ms; easing: ease-out; }
                             Text {
                                 text: item.marked ? "✓" : "";
@@ -287,18 +292,19 @@ slint::slint! {
                                 color: Palette.accent-foreground;
                             }
                         }
-                        // 行首只有图片放 40×40 缩略图；文本/文件直接顶到左边距。
+                        // 行首只有图片放缩略图；文本/文件直接顶到左边距。
                         // 以前给它们也配一枚方片（文本 ¶ / 文件 ▤）求「文字起点对齐」，
                         // 但那两个符号没人认得，只会被当成某种选中控件。
+                        // 缩略图尺寸跟着行高走（`thumb-box`）：行高压到 30px 后还塞
+                        // 40×40 会把上下各 5px 裁掉，所以只有列表真有图片时才撑到 40px。
                         if item.kind == 1 : Rectangle {
-                            width: 40px;
-                            height: 40px;
-                            border-radius: 7px;
+                            width: root.thumb-box;
+                            height: root.thumb-box;
                             clip: true;
                             Image {
                                 source: item.thumb;
-                                width: 40px;
-                                height: 40px;
+                                width: root.thumb-box;
+                                height: root.thumb-box;
                                 image-fit: cover;
                             }
                         }
@@ -313,13 +319,29 @@ slint::slint! {
                                 overflow: clip;
                                 color: index == root.current-item ? Palette.selection-foreground : Palette.alternate-foreground;
                             }
-                            if item.meta != "" : Text {
-                                text: item.meta;
-                                font-size: 0.78rem;
+                        }
+                        // 行尾的「时间 · 字数」列：右对齐、只有一行，不往内容下面叠第二行。
+                        // 以前这些字是内容下面的一行次要文字，行高因此被钉死在 56px，
+                        // 480×360 一屏只能看 5 条；挪到行尾同一行后，单行行高能压到 30px。
+                        // 列宽是定值（`RowLayout.rail-w`，Rust 的 label_box 预留同一个数），
+                        // 数字起点才对得齐；容量不够时 rail 自己打省略号，不挤压内容列。
+                        Rectangle {
+                            width: RowLayout.rail-w * 1px;
+                            Text {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
                                 overflow: elide;
-                                // fluent 的 Palette 没有 text-secondary，次要文字走
-                                // Theme.dim（主题表里的「次要文字」色）。
-                                color: index == root.current-item ? Palette.selection-foreground : Theme.dim;
+                                // 字号沿用次要文字那一行的 0.78rem：这列本来就靠
+                                // `dim` 弱一级，再往下缩等于重演「看不见」那次事故。
+                                font-size: 0.78rem;
+                                text: item.meta;
+                                color: index == root.current-item
+                                    ? Palette.selection-foreground
+                                    : Theme.dim;
                             }
                         }
                         // 状态标记（置顶 / 进序列 / 已粘贴）挪到行尾：以前塞在文字
@@ -347,10 +369,9 @@ slint::slint! {
         in property <color> hover-color: Theme.hover;
         callback picked();
 
-        height: 28px;
+        height: 26px;
         background: row-hover.has-hover ? root.hover-color : transparent;
         animate background { duration: 90ms; easing: ease-out; }
-        border-radius: 5px;
         row-hover := TouchArea {
             mouse-cursor: MouseCursor.pointer;
             clicked => { root.picked(); }
@@ -367,9 +388,13 @@ slint::slint! {
         }
     }
 
-    // 圆角搜索框：列表与设置页共用。std 的 TextEdit 外形改不动（背景/圆角
-    // 都是 style 内部画的），要圆角+聚焦描边只能自己包一层：TextInput 在内，
-    // 空态显示占位文字，右侧给一键清空。
+    // 下划线式搜索框已经改成「看得见」的版本：直角 1px 细边 + 输入槽底色。
+    // 上一轮收轻收到只剩底部一条 1px 细线，实测各主题 field/bg 只有 1.02–1.08、
+    // border/bg 只有 1.4–1.6，用户直接反馈「主界面看不到搜索框」。
+    // 现在边框拉到 bg/border ≥ 2.2、槽底 ≥ 1.12（见 tests::theme_input_slot_is_visible）。
+    // 占位文字和 TextInput 放在同一格、同尺寸叠放，所以打出来的字
+    // 和提示语起点一定对齐（以前占位文字写死 x:28px，和布局算出来的输入起点
+    // 差几个像素，一眼就看出没对齐）。
     component SearchField inherits Rectangle {
         in property <string> placeholder-text: "";
         in-out property <string> text: "";
@@ -383,41 +408,57 @@ slint::slint! {
         }
 
         height: 32px;
-        border-radius: 8px;
         background: Theme.field;
         border-width: 1px;
         border-color: input.has-focus ? Palette.accent-background : Theme.border;
-        animate border-color { duration: 120ms; easing: ease-out; }
         // 窗口级焦点链（窗口刚获得焦点时优先落在搜索框）。
         forward-focus: input;
-        // 铺在底下的 TouchArea：点到输入框左右的空白也能聚焦。必须声明在
+        // 铺在底下的 TouchArea：点到输入框内的空白也能聚焦。必须声明在
         // HorizontalLayout 之前——Slint 里后声明的子元素在上层，放后面会把
         // TextInput 的点击全部吃掉。
         pad-click := TouchArea {
             clicked => { input.focus(); }
         }
         HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 4px;
-            spacing: 6px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
             Text {
                 text: "🔍";
                 font-size: 11px;
                 color: Theme.dim;
                 vertical-alignment: center;
             }
-            input := TextInput {
-                vertical-alignment: center;
-                font-size: 0.86rem;
-                color: Theme.text;
-                selection-background-color: Palette.selection-background;
-                selection-foreground-color: Palette.selection-foreground;
-                text <=> root.text;
-                edited => { root.edited(); }
+            // 输入格：TextInput 和占位文字都按这一格的尺寸摆，起点天然一致。
+            Rectangle {
+                horizontal-stretch: 1;
+                input := TextInput {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    font-size: 0.86rem;
+                    color: Theme.text;
+                    selection-background-color: Palette.selection-background;
+                    selection-foreground-color: Palette.selection-foreground;
+                    text <=> root.text;
+                    edited => { root.edited(); }
+                }
+                if root.text == "" && input.preedit-text == "" : Text {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: root.placeholder-text;
+                    font-size: 0.86rem;
+                    color: Theme.dim;
+                    // Text 默认不参与命中测试，点击会穿透到底下的 pad-click 去聚焦输入框。
+                }
             }
             if root.text != "" : Rectangle {
                 width: 20px;
-                border-radius: 5px;
                 background: clr.has-hover ? Theme.hover : transparent;
                 animate background { duration: 90ms; easing: ease-out; }
                 clr := TouchArea {
@@ -433,20 +474,10 @@ slint::slint! {
                 }
             }
         }
-        if root.text == "" && input.preedit-text == "" : Text {
-            x: 28px;
-            y: 0;
-            height: parent.height;
-            vertical-alignment: center;
-            text: root.placeholder-text;
-            font-size: 0.86rem;
-            color: Theme.dim;
-            // Text 默认不参与命中测试，点击会穿透到底下的 pad-click 去聚焦输入框。
-        }
     }
 
-    // 图标按钮（主界面右上角的 ⚙）：std Button 的最小尺寸/底色压不出
-    // 「工具栏小图标」的观感，自己画一个带悬停底色的。
+    // 图标按钮（多选开关、撤销条的 ×）：std Button 的最小尺寸/底色压不出
+    // 「工具栏小图标」的观感，自己画一个只有悬停底色的方块。
     component IconButton inherits Rectangle {
         in property <string> glyph;
         // 「这是个开关，现在开着」。开启态整块铺强调色，和悬停的灰底一眼分得开，
@@ -454,9 +485,8 @@ slint::slint! {
         in property <bool> active: false;
         callback clicked();
 
-        width: 30px;
-        height: 30px;
-        border-radius: 7px;
+        width: 26px;
+        height: 26px;
         background: root.active
             ? Palette.accent-background
             : (t-area.has-hover ? Theme.hover : transparent);
@@ -477,7 +507,8 @@ slint::slint! {
     }
 
     // 动作条上的一颗按钮（多选条里的「复制选中」「删除选中」）。
-    // 观感和筛选 chips 一致，但它是**动作**不是状态：按下就走，不留点亮态。
+    // 它是**动作**不是状态：按下就走，不留点亮态。方角 + 一圈细边 + 透明底，
+    // 常态不占视觉重量，悬停才落一层色。
     component ActionChip inherits Rectangle {
         in property <string> label;
         in property <color> hover-color: Theme.hover;
@@ -491,11 +522,10 @@ slint::slint! {
         callback picked();
 
         width: Math.max(52px, 20px + root.chars * 13px);
-        height: 26px;
-        border-radius: 13px;
+        height: 24px;
         border-width: 1px;
         border-color: Theme.border;
-        background: root.enabled && action-hover.has-hover ? root.hover-color : Theme.surface;
+        background: root.enabled && action-hover.has-hover ? root.hover-color : transparent;
         animate background { duration: 120ms; easing: ease-out; }
         action-hover := TouchArea {
             enabled: root.enabled;
@@ -588,7 +618,6 @@ slint::slint! {
             background: Theme.surface;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: 8px;
         }
 
         menu-box := VerticalBox {
@@ -672,7 +701,6 @@ slint::slint! {
             background: Theme.surface;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: 8px;
         }
 
         VerticalBox {
@@ -709,7 +737,6 @@ slint::slint! {
             background: Theme.surface;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: 8px;
         }
 
         VerticalBox {
@@ -801,7 +828,12 @@ slint::slint! {
         // 预览面板（Ditto 的 View Full Description）
         in property <bool> show-preview: false;
         in property <string> preview-text: "";
-        in property <int> lines-per-row: 1;
+        // 预览条头部那一行：来源 · 时间 · 字数。
+        in property <string> preview-meta: "";
+        // 列表行高与「有没有图片」：都由 Rust 按设置和当前模型算好灌进来
+        // （`row_height_px` / `has_image_rows`）。
+        in property <length> row-height: 26px;
+        in property <bool> has-image: false;
         // 右键菜单各行的开关，由 Rust 按设置灌进来。
         in property <bool> can-sequence: false;
         in property <bool> can-special: false;
@@ -1031,21 +1063,26 @@ slint::slint! {
                 }
             }
 
-            // 通栏三段式：header（搜索 + 设置）→ 贴片行（标签/筛选）→ 列表 → 底栏。
-            // 不用 VerticalBox 加一圈 padding 平铺：那样每段只靠 4px 间距分开，
-            // 读起来是一张没有结构的表。header/footer 用主题的分层色画成色带，
-            // 列表自己带左右内边距、行是圆角卡片，三段各有归属。
+            // 通栏平铺：搜索 → 贴片行（标签/筛选）→ 列表 → 底栏。
+            // 每一段之间只用 1px 细线和留白分层，不铺色带、不做圆角卡片：
+            // 这是个随按随收的小组件，重量都花在列表上，别的地方越安静越好。
             VerticalLayout {
                 spacing: 0;
 
-                // ── 顶部色带：渐变从 surface（靠标题栏那侧）压到 bg，
-                // header 和列表之间是一道过渡而不是一条硬线。
+                // ── 顶部：只有搜索框，落在窗体底色上。以前这里是一条 52px 的
+                // 渐变色带，里面塞搜索框 + 多选 + 设置三样东西；色带加圆角
+                // 输入框把一个小弹窗撑成了「一个窗口应用」的分量。设置本来就能从
+                // 托盘菜单进，主界面不再放这个按钮。
+                // 46 = 7 + 32（搜索框高） + 7，框不贴边、也不飘。
                 Rectangle {
-                    height: 52px;
-                    background: @linear-gradient(180deg, Theme.surface, Theme.bg);
+                    height: 46px;
                     HorizontalLayout {
-                        padding: 10px;
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
                         spacing: 6px;
+                        alignment: center;
                         search-box := SearchField {
                             horizontal-stretch: 1;
                             // 按键提示挪到底栏了，占位文字只说「这里是搜索」。
@@ -1054,38 +1091,29 @@ slint::slint! {
                             edited => { root.search-changed(self.text); }
                         }
                         // 版本号以前常驻搜索行末尾，现在收进底栏（读数/状态一律下沉）。
-                        // 多选开关挨着设置：它是主界面的一个模式，不是设置页的表单。
+                        // 多选开关是主界面的一个模式，不是设置页的表单，所以留在这里；
+                        // 只在设置里开了这个能力才出现。
                         if root.can-multi : IconButton {
                             glyph: "☑";
                             active: root.multi-mode;
                             clicked => { root.toggle-multi-mode(); }
-                        }
-                        IconButton {
-                            glyph: "⚙";
-                            clicked => { root.open-settings(); }
                         }
                     }
                 }
 
                 // ── 标签页（CopyQ 的 Tabs）：点击切换，Ctrl+Tab 循环。
                 // 每个标签一份独立历史文件，切换不需要重启 snip。
-                // 贴片行的左右内边距和列表卡片对齐（列表 8px + 行内 10px 的视觉列）。
+                // 贴片一律「文字 + 选中时底部 2px 强调色横线」：不铺底色方块、不描边，
+                // 这行只是导航，不该比列表更抢眼。左边距和行的文字起点对齐（12px）。
                 if root.show-tabs : HorizontalLayout {
-                    spacing: 6px;
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    spacing: 16px;
+                    padding-left: 12px;
+                    padding-right: 12px;
                     padding-top: 2px;
                     for name[i] in root.tab-names : Rectangle {
-                        height: 24px;
-                        width: name == "" || name == "default" ? 62px : 78px;
-                        border-radius: 7px;
-                        border-width: i == root.tab-index ? 1px : 0px;
-                        border-color: Palette.accent-background;
-                        background: i == root.tab-index
-                            ? Palette.accent-background
-                            : (tab-hover.has-hover ? Theme.hover : Theme.surface);
-                        animate background { duration: 120ms; easing: ease-out; }
-                        animate border-width { duration: 120ms; easing: ease-out; }
+                        height: 22px;
+                        width: name == "" || name == "default" ? 40px : 66px;
+                        background: transparent;
                         tab-hover := TouchArea {
                             mouse-cursor: MouseCursor.pointer;
                             clicked => { root.tab-changed(i); }
@@ -1096,9 +1124,18 @@ slint::slint! {
                             vertical-alignment: center;
                             overflow: elide;
                             font-size: 0.78rem;
-                            color: i == root.tab-index
-                                ? Palette.accent-foreground
-                                : Palette.alternate-foreground;
+                            color: i == root.tab-index || tab-hover.has-hover
+                                ? Theme.text
+                                : Theme.dim;
+                        }
+                        Rectangle {
+                            y: parent.height - 2px;
+                            width: parent.width;
+                            height: 2px;
+                            background: i == root.tab-index
+                                ? Palette.accent-background
+                                : transparent;
+                            animate background { duration: 120ms; easing: ease-out; }
                         }
                     }
                 }
@@ -1106,21 +1143,14 @@ slint::slint! {
                 // 类型筛选 chips（Ditto 的 format filter）。汇总那颗也在这行里，
                 // 不常驻单独一条线：默认就点亮「全部」，筛选时点回去。
                 if root.show-filter : HorizontalLayout {
-                    spacing: 6px;
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    spacing: 16px;
+                    padding-left: 12px;
+                    padding-right: 12px;
                     padding-top: 2px;
                     for kind[index] in ["全部", "文本", "图片", "文件"] : Rectangle {
-                        height: 24px;
-                        width: 56px;
-                        border-radius: 12px;
-                        border-width: index == root.filter-kind ? 1px : 0px;
-                        border-color: Palette.accent-background;
-                        background: index == root.filter-kind
-                            ? Palette.accent-background
-                            : (chip-hover.has-hover ? Theme.hover : Theme.surface);
-                        animate background { duration: 120ms; easing: ease-out; }
-                        animate border-width { duration: 120ms; easing: ease-out; }
+                        height: 22px;
+                        width: 30px;
+                        background: transparent;
                         chip-hover := TouchArea {
                             mouse-cursor: MouseCursor.pointer;
                             clicked => { root.filter-changed(index); }
@@ -1130,9 +1160,18 @@ slint::slint! {
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             font-size: 0.78rem;
-                            color: index == root.filter-kind
-                                ? Palette.accent-foreground
-                                : Palette.alternate-foreground;
+                            color: index == root.filter-kind || chip-hover.has-hover
+                                ? Theme.text
+                                : Theme.dim;
+                        }
+                        Rectangle {
+                            y: parent.height - 2px;
+                            width: parent.width;
+                            height: 2px;
+                            background: index == root.filter-kind
+                                ? Palette.accent-background
+                                : transparent;
+                            animate background { duration: 120ms; easing: ease-out; }
                         }
                     }
                 }
@@ -1140,21 +1179,14 @@ slint::slint! {
                 // 标签筛选 chips（CopyQ 的 tag 过滤）。第一颗「全部标签」= 不过滤。
                 // 标签可能很多，这行允许横向溢出后裁掉：默认关闭的功能，够用即可。
                 if root.show-tag-filter : HorizontalLayout {
-                    spacing: 6px;
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    spacing: 16px;
+                    padding-left: 12px;
+                    padding-right: 12px;
                     padding-top: 2px;
                     for tag[index] in root.tag-options : Rectangle {
-                        height: 24px;
-                        width: 76px;
-                        border-radius: 12px;
-                        border-width: index == root.tag-index ? 1px : 0px;
-                        border-color: Palette.accent-background;
-                        background: index == root.tag-index
-                            ? Palette.accent-background
-                            : (tag-hover.has-hover ? Theme.hover : Theme.surface);
-                        animate background { duration: 120ms; easing: ease-out; }
-                        animate border-width { duration: 120ms; easing: ease-out; }
+                        height: 22px;
+                        width: 66px;
+                        background: transparent;
                         tag-hover := TouchArea {
                             mouse-cursor: MouseCursor.pointer;
                             clicked => { root.tag-changed(index); }
@@ -1165,20 +1197,41 @@ slint::slint! {
                             vertical-alignment: center;
                             overflow: elide;
                             font-size: 0.78rem;
-                            color: index == root.tag-index
-                                ? Palette.accent-foreground
-                                : Palette.alternate-foreground;
+                            color: index == root.tag-index || tag-hover.has-hover
+                                ? Theme.text
+                                : Theme.dim;
+                        }
+                        Rectangle {
+                            y: parent.height - 2px;
+                            width: parent.width;
+                            height: 2px;
+                            background: index == root.tag-index
+                                ? Palette.accent-background
+                                : transparent;
+                            animate background { duration: 120ms; easing: ease-out; }
                         }
                     }
                 }
 
-                // 列表吃掉剩余高度；上下各一条 4px 缝隙，卡片不会顶到色带和底栏。
-                Rectangle { height: 4px; }
+                // 导航区（搜索 + 贴片）和列表之间钉一条通栏 1px 细线。
+                // 这一档开着时贴片全是灰字，没有这根线，搜索框下面直接就是列表，
+                // 整块读起来是一坨。
+                Rectangle {
+                    height: 6px;
+                    background: transparent;
+                    Rectangle {
+                        y: 5px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
 
                 clip-list := ClipList {
                     vertical-stretch: 1;
                     model: root.items;
-                    lines-per-row: root.lines-per-row;
+                    row-height: root.row-height;
+                    has-image: root.has-image;
                     multi-mode: root.multi-mode;
                     empty-hint: root.search-text != ""
                         ? "没有匹配的条目，换个词试试"
@@ -1199,137 +1252,139 @@ slint::slint! {
                 }
 
                 // 多选的动条：只在模式开着时出现（`if` 在 Slint 里真的不占高度，
-                // 关掉多选面板和以前一样高）。动条不塞顶栏——顶栏是搜索和设置，
+                // 关掉多选面板和以前一样高）。动条不塞顶栏——顶栏只有搜索，
                 // 这一排动作的对象是「勾上的这几条」，就该贴着列表。
+                // 通栏一条细线与列表分隔，里面不铺底色方块：按钮自己有细边。
                 if root.multi-mode : Rectangle {
                     height: 34px;
                     Rectangle {
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                    HorizontalLayout {
                         x: 8px;
                         width: parent.width - 16px;
-                        y: 2px;
-                        height: parent.height - 4px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.surface;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 6px;
-                            spacing: 6px;
-                            alignment: center;
-                            Text {
-                                text: root.marked-label;
-                                font-size: 0.78rem;
-                                color: Theme.dim;
-                                vertical-alignment: center;
-                            }
-                            ActionChip {
-                                label: "复制选中";
-                                chars: 4;
-                                enabled: root.marked-count >= 1;
-                                picked => { root.marked-copy(); }
-                            }
-                            ActionChip {
-                                label: "合并成一条";
-                                chars: 5;
-                                enabled: root.marked-count >= 2;
-                                picked => { root.marked-merge(); }
-                            }
-                            ActionChip {
-                                label: "删除选中";
-                                chars: 4;
-                                hover-color: Theme.danger;
-                                enabled: root.marked-count >= 1;
-                                picked => { root.marked-delete(); }
-                            }
-                            ActionChip {
-                                label: "全选";
-                                chars: 2;
-                                picked => { root.mark-all(); }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            ActionChip {
-                                label: "退出多选";
-                                chars: 4;
-                                picked => { root.toggle-multi-mode(); }
-                            }
+                        height: parent.height;
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: root.marked-label;
+                            font-size: 0.78rem;
+                            color: Theme.dim;
+                            vertical-alignment: center;
+                        }
+                        ActionChip {
+                            label: "复制选中";
+                            chars: 4;
+                            enabled: root.marked-count >= 1;
+                            picked => { root.marked-copy(); }
+                        }
+                        ActionChip {
+                            label: "合并成一条";
+                            chars: 5;
+                            enabled: root.marked-count >= 2;
+                            picked => { root.marked-merge(); }
+                        }
+                        ActionChip {
+                            label: "删除选中";
+                            chars: 4;
+                            hover-color: Theme.danger;
+                            enabled: root.marked-count >= 1;
+                            picked => { root.marked-delete(); }
+                        }
+                        ActionChip {
+                            label: "全选";
+                            chars: 2;
+                            picked => { root.mark-all(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionChip {
+                            label: "退出多选";
+                            chars: 4;
+                            picked => { root.toggle-multi-mode(); }
                         }
                     }
                 }
 
                 // 撤销条：只有攒着一份可逆的动作时才出现。文字就是这次动作的反面
                 // 描述（「已删除 3 条」），点「撤销」由 Rust 反向写回存储。
+                // 左边一道 2px 强调色竖条表示「这里有个退路」，不画整圈边框。
                 if root.undo-text != "" : Rectangle {
                     height: 32px;
+                    background: Theme.surface;
                     Rectangle {
+                        width: 2px;
+                        height: parent.height;
+                        background: Palette.accent-background;
+                    }
+                    HorizontalLayout {
                         x: 8px;
                         width: parent.width - 16px;
-                        y: 2px;
-                        height: parent.height - 4px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Palette.accent-background;
-                        background: Theme.surface;
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 6px;
-                            spacing: 8px;
-                            alignment: center;
-                            Text {
-                                text: root.undo-text;
-                                font-size: 0.78rem;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            ActionChip {
-                                label: "撤销";
-                                chars: 2;
-                                picked => { root.undo-triggered(); }
-                            }
-                            IconButton {
-                                glyph: "×";
-                                clicked => { root.undo-dismissed(); }
-                            }
+                        height: parent.height;
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            text: root.undo-text;
+                            font-size: 0.78rem;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ActionChip {
+                            label: "撤销";
+                            chars: 2;
+                            picked => { root.undo-triggered(); }
+                        }
+                        IconButton {
+                            glyph: "×";
+                            clicked => { root.undo-dismissed(); }
                         }
                     }
                 }
 
-                // 预览（选中条目的全文）：和列表卡片同一列宽，左右各缩 8px。
+                // 预览（选中条目的全文）：通栏一条，顶部细线分隔，不缩进不圆角。
                 if root.show-preview : Rectangle {
                     height: 104px;
+                    background: Theme.surface;
                     Rectangle {
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                    // 头部那一行放「来源 · 时间 · 字数」：来源以前挤在行内次要文字里，
+                    // 行尾列只留「哪条刚复制、这条多长」两个数，「从哪来」是详情问题，
+                    // 归预览。不受「行尾显示时间与字数」开关管——那一列关掉时更得有地方看来源。
+                    Text {
                         x: 8px;
+                        y: 5px;
                         width: parent.width - 16px;
-                        y: 2px;
-                        height: parent.height - 4px;
-                        clip: true;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        border-radius: 10px;
-                        background: Theme.surface;
-                        // TextEdit 自带换行与滚动，比 ScrollView+Text 手搓宽度省事，
-                        // 也不会碰到 viewport-width 的弃用告警。
-                        TextEdit {
-                            x: 8px;
-                            y: 6px;
-                            width: parent.width - 16px;
-                            height: parent.height - 12px;
-                            read-only: true;
-                            text: root.preview-text;
-                        }
+                        height: 18px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        font-size: 0.78rem;
+                        text: root.preview-meta;
+                        color: Theme.dim;
+                    }
+                    // TextEdit 自带换行与滚动，比 ScrollView+Text 手搓宽度省事，
+                    // 也不会碰到 viewport-width 的弃用告警。
+                    TextEdit {
+                        x: 8px;
+                        y: 24px;
+                        width: parent.width - 16px;
+                        height: parent.height - 30px;
+                        read-only: true;
+                        text: root.preview-text;
                     }
                 }
 
-                Rectangle { height: 4px; }
-
-                // ── 底栏：常驻色带。读数/状态靠左，按键提示与版本号靠右。
+                // ── 底栏：常驻。读数/状态靠左，按键提示与版本号靠右。
                 // 这些字以前散在搜索框占位符里、列表下面（还带着「出现/不出现」
                 // 两种形态），收进底部一条固定位置后，眼睛只用往下找。
+                // 只有顶上一条细线，不铺渐变——底栏是读数区，不该比列表更抢眼。
                 Rectangle {
                     height: 26px;
-                    background: @linear-gradient(180deg, Theme.bg, Theme.surface);
                     Rectangle {
                         height: 1px;
                         width: parent.width;
@@ -1376,7 +1431,6 @@ slint::slint! {
         background: Theme.surface;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 10px;
         visible: !SettingsUi.searching
             || (root.match-index >= 0
                 && root.match-index < SettingsUi.card-matched.length
@@ -1579,7 +1633,6 @@ slint::slint! {
                             visible: !SettingsUi.searching
                                 || (i < SettingsUi.nav-matched.length && SettingsUi.nav-matched[i]);
                             height: 34px;
-                            border-radius: 7px;
                             background: SettingsUi.page == i
                                 ? Theme.hover
                                 : (nv.has-hover ? Theme.alt : transparent);
@@ -1596,9 +1649,8 @@ slint::slint! {
                                 padding-right: 6px;
                                 spacing: 8px;
                                 Rectangle {
-                                    width: 3px;
+                                    width: 2px;
                                     height: 16px;
-                                    border-radius: 2px;
                                     background: Palette.accent-background;
                                     visible: SettingsUi.page == i;
                                 }
@@ -1742,7 +1794,7 @@ slint::slint! {
                                 GridLayout {
                                     spacing: 8px;
                                     Row { RowLabel { text: "每行显示几行内容"; } SpinBox { value <=> root.clip-lines; minimum: 1; maximum: 8; } }
-                                    Row { RowLabel { text: "行内显示来源与时间"; } CheckBox { checked <=> root.show-meta; } }
+                                    Row { RowLabel { text: "行尾显示时间与字数"; } CheckBox { checked <=> root.show-meta; } }
                                     Row { RowLabel { text: "已粘贴过的条目加标记"; } CheckBox { checked <=> root.show-paste-mark; } }
                                     Row { RowLabel { text: "显示类型筛选 chips"; } CheckBox { checked <=> root.type-filter; } }
                                     Row { RowLabel { text: "底部预览选中内容"; } CheckBox { checked <=> root.preview-pane; } }
@@ -1860,15 +1912,15 @@ slint::slint! {
                                         row: Math.floor(i / 3);
                                         width: 116px;
                                         height: 86px;
-                                        border-radius: 10px;
                                         clip: true;
                                         border-width: root.theme-id == i ? 2px : 1px;
                                         border-color: root.theme-id == i ? Palette.accent-background : sw.border;
                                         background: sw.bg;
                                         animate border-color { duration: 120ms; easing: ease-out; }
-                                        // 缩略图按主界面的实际层级画：顶部通栏（surface）、
-                                        // 选中行（hover）、普通行（alt）。色块取的是该主题
-                                        // 自己的颜色，不是当前主题的。
+                                        // 缩略图按主界面的实际层级画：浮层（surface，
+                                        // 菜单/撤销条/预览用）、悬停行（hover）、光标行
+                                        // （窗体底 + 一道强调色竖条）。普通行不铺底色。
+                                        // 色块取的是该主题自己的颜色，不是当前主题的。
                                         tile-t := TouchArea {
                                             mouse-cursor: MouseCursor.pointer;
                                             clicked => {
@@ -1881,18 +1933,20 @@ slint::slint! {
                                             spacing: 4px;
                                             Rectangle {
                                                 height: 14px;
-                                                border-radius: 4px;
                                                 background: sw.surface;
                                             }
                                             Rectangle {
                                                 height: 12px;
-                                                border-radius: 4px;
                                                 background: sw.hover;
                                             }
                                             Rectangle {
                                                 height: 12px;
-                                                border-radius: 4px;
-                                                background: sw.alt;
+                                                background: sw.bg;
+                                                Rectangle {
+                                                    width: 2px;
+                                                    height: parent.height;
+                                                    background: Palette.accent-background;
+                                                }
                                             }
                                             HorizontalLayout {
                                                 spacing: 4px;
@@ -2227,18 +2281,45 @@ fn kind_matches(e: &Entry, filter: i32) -> bool {
     }
 }
 
-/// 「闲置 N 天过期」用的时间差，输出给人看的相对时间。纯函数，可单测。
-fn human_age(ts: u64, now: u64) -> String {
+/// 行尾那一列的短相对时间。「闲置 N 天过期」那套设置文案用的是完整说法
+/// （「N 分钟前」），行里只有 104px，得压到「3分 / 2小时」这种宽度才不挤掉内容列。
+fn human_age_compact(ts: u64, now: u64) -> String {
     let d = now.saturating_sub(ts);
     if d < 60 {
         "刚刚".to_string()
     } else if d < 3600 {
-        format!("{} 分钟前", d / 60)
+        format!("{}分", d / 60)
     } else if d < 86400 {
-        format!("{} 小时前", d / 3600)
+        format!("{}小时", d / 3600)
     } else {
-        format!("{} 天前", d / 86400)
+        format!("{}天", d / 86400)
     }
+}
+
+/// 预览该填哪一条：光标 -1（没选过 / 列表空了）和越界都不给 id。
+/// 抽成自由函数是因为「预览跟着光标走、不跟着回调走」这条规则得能离线钉住。
+fn preview_target(ids: &[u64], cursor: i32) -> Option<u64> {
+    if cursor < 0 {
+        return None;
+    }
+    ids.get(cursor as usize).copied()
+}
+
+/// 预览条头部那一行。以前「来源」是行内次要文字的一部分，行尾列只留「哪条刚复制、
+/// 这条多长」之后它就没有界面入口了——来源回答的是「从哪来」，属于详情，放这里。
+/// 空来源（手动新增、旧历史文件没这个字段）要说出来，不能画成「来源 」。
+fn preview_meta(e: &Entry, now: u64) -> String {
+    let source = if e.source.is_empty() {
+        "未知来源"
+    } else {
+        e.source.as_str()
+    };
+    format!(
+        "来源 {} · {} · {}字",
+        source,
+        human_age_compact(e.ts, now),
+        e.text.chars().count()
+    )
 }
 
 /// 行文字的估算字宽：CJK／全角／emoji（UTF-8 里 3 字节以上）按 1em=16px，其余按
@@ -2247,23 +2328,54 @@ fn char_px(c: char) -> f32 {
     if c.len_utf8() >= 3 { 16.0 } else { 9.0 }
 }
 
-/// 一行内容真正能给文字用的「每行宽度 × 行数」。数字全部来自 `.slint` 里 ClipList
-/// 的同一套布局：列表左右 padding 8+8、卡片左右 padding 10+10、行尾状态标记预留、
-/// 槽位高 `max(56px, 24px + 16px×lines)`、卡片在槽位里上下各缩 2px、次要文字 0.78rem。
-/// **改了那边的布局必须同步改这里**，否则省略号会出现得过早或过晚。
-fn label_box(lines: u32, panel_width: u32, meta: bool) -> (f32, usize) {
-    const LIST_X: f32 = 16.0; // 列表左右 padding
-    const CARD_X: f32 = 20.0; // 卡片左右 padding
+/// 行尾元数据列要不要占位：等于设置里的 `show_meta`。
+/// 这一列只放「时间 · 字数」——来源、标签、附注不再进主界面那一行（来源看预览条
+/// 头部那一行，标签走贴片那行筛选，附注走右键「写附注」，打开就是现有内容）。
+fn rail_shown(s: &Settings) -> bool {
+    s.show_meta
+}
+
+/// 列表里会不会出现图片行：按设置判断，不按当前模型——行高和 `make_label` 的
+/// 容量必须用同一个数，跟着模型抖会让滚动定位「下标 × 行高」失效。
+fn has_image_rows(s: &Settings) -> bool {
+    s.store_images
+}
+
+/// 槽位行高：`.slint` 侧的 `ClipList.row-height` 由 Rust 灌进来，公式只有一份。
+/// 单行不再钉死 56px——元数据挪进行尾一列后，内容只有一行，上下各 20px 的留白
+/// 纯属浪费（480×360 一屏从 5 条变 10 条）。一视觉行是 20px，槽位上下各留 3px；
+/// 行尾那一列是小字，为了让数字和正文基线不打架，有它时下限抬到 30px。
+/// 图片行要装 40px 缩略图，下限再抬到 44px。
+fn row_height_px(lines: u32, rail: bool, thumb: bool) -> f32 {
+    let lines = lines.max(1) as f32;
+    let h = (6.0 + 20.0 * lines).max(if rail { 30.0 } else { 26.0 });
+    if thumb {
+        h.max(44.0)
+    } else {
+        h
+    }
+}
+
+/// 行尾「时间 · 字数」列的宽度（逻辑像素）。单一来源：`label_box` 用它算内容列
+/// 容量，`.slint` 的 `RowLayout.rail-w` 拿同一个数摆那一格，
+/// `row_height_and_label_box_agree_with_slint` 钉住两边不打架。
+const ROW_RAIL_W: f32 = 104.0;
+
+/// 一行内容真正能给文字用的「每行宽度 × 行数」。数字来自 `.slint` 里 ClipList
+/// 的同一套布局：行通栏（列表左右 padding 0）、行内左右各 12px、行尾状态标记预留、
+/// 行尾元数据列 `ROW_RAIL_W`、缩略图 `thumb-box`、槽位高 `row_height_px`。
+/// **改了那边的布局必须同步改这里**，否则省略号会出现得过早或过晚
+/// （`row_height_and_label_box_agree_with_slint` 把两边钉在一起）。
+fn label_box(lines: u32, panel_width: u32, rail: bool, thumb: bool) -> (f32, usize) {
+    const ROW_X: f32 = 24.0; // 行内左右各 12px（列表本身通栏，不再缩进）
     const MARKS: f32 = 24.0; // 行尾 📌 ✚ ✔
-    const ROW_H: f32 = 20.0; // 16px 字号的一行
-    const META_H: f32 = 17.0; // 0.78rem 的次要文字那一行
-    const INSET_Y: f32 = 4.0; // 卡片上下各缩 2px
 
     let win_w = if panel_width > 0 { panel_width as f32 } else { 480.0 };
-    let line_px = (win_w - LIST_X - CARD_X - MARKS).max(60.0);
-    let row_h = 56.0f32.max(24.0 + 16.0 * lines.max(1) as f32);
-    let free = (row_h - INSET_Y - if meta { META_H } else { 0.0 }).max(ROW_H);
-    (line_px, (free / ROW_H) as usize)
+    let thumb_w = if thumb { 40.0 } else { 0.0 };
+    let rail_w = if rail { ROW_RAIL_W } else { 0.0 };
+    let line_px = (win_w - ROW_X - MARKS - thumb_w - rail_w).max(60.0);
+    // 元数据在行尾同一列，不再吃掉一行可视高度：容量就是「几个视觉行」。
+    (line_px, lines.max(1) as usize)
 }
 
 /// 往行文案里追加 `chunk`；放不下的部分不收，返回 false 表示「到这里就满了」。
@@ -2287,11 +2399,11 @@ fn push_fit(kept: &mut String, used: &mut f32, rows: &mut usize, line_px: f32, m
 /// 以前是按 `clip_lines` 数**源文本**的行数，第一行很短的条目（地址、标题、
 /// 代码片段首行）行里空着一大半却已经挂了「…」。
 /// 行与行之间仍用「 ⏎ 」连接，总长上限由行高和面板宽度算出来。
-fn make_label(e: &Entry, lines: u32, panel_width: u32, meta: bool) -> String {
+fn make_label(e: &Entry, lines: u32, panel_width: u32, rail: bool, thumb: bool) -> String {
     if e.is_image {
         return e.text.clone();
     }
-    let (line_px, max_rows) = label_box(lines, panel_width, meta);
+    let (line_px, max_rows) = label_box(lines, panel_width, rail, thumb);
     let flat = e.text.replace("\r\n", "\n").replace('\r', "\n");
     let mut kept = String::new();
     let (mut used, mut rows, mut cut, mut first) = (0.0f32, 1usize, false, true);
@@ -2340,6 +2452,10 @@ fn render(
     let entries = store.entries();
     let matcher = Matcher::build(query, s);
     let now = now_secs();
+    // 整列统一的两个量：行尾列占不占位、有没有缩略图。放在循环外是因为它们
+    // 只来自设置——行高必须全列一致，滚动定位才算得对。
+    let rail = rail_shown(s);
+    let thumb_px = has_image_rows(s);
     // items 与 ids 成对搬运：UI 侧选中、右键菜单、预览全按显示下标寻址，
     // 两者一旦错位，菜单就会作用到别的条目上。
     let mut rows: Vec<(ClipEntry, u64)> = Vec::new();
@@ -2366,23 +2482,11 @@ fn render(
         } else {
             Image::default()
         };
-        let meta = if s.show_meta {
-            let src = if e.source.is_empty() { "?" } else { e.source.as_str() };
-            let mut m = format!(
-                "{} · {} · {} 字",
-                src,
-                human_age(e.ts, now),
-                e.text.chars().count()
-            );
-            if s.tags_enabled && !e.tags.is_empty() {
-                m.push_str("  #");
-                m.push_str(&e.tags.join(" #"));
-            }
-            if s.notes_enabled && !e.note.is_empty() {
-                m.push_str("  ✎ ");
-                m.push_str(&e.note);
-            }
-            m
+        // 行尾一列只有「时间 · 字数」两个数：回答的是「哪一条是刚复制的、
+        // 这条多长」。来源/标签/附注不进这一列——塞进 104px 只会把内容列挤没，
+        // 它们各自的入口是预览条头部（来源）、贴片筛选行（标签）、右键「写附注」。
+        let meta = if rail {
+            format!("{} · {}字", human_age_compact(e.ts, now), e.text.chars().count())
         } else {
             String::new()
         };
@@ -2396,7 +2500,7 @@ fn render(
                 } else {
                     0
                 },
-                label: make_label(&e, s.clip_lines, s.panel_width, !meta.is_empty()).as_str().into(),
+                label: make_label(&e, s.clip_lines, s.panel_width, rail, thumb_px).as_str().into(),
                 thumb,
                 pinned: e.pinned,
                 marked: marked.contains(&id),
@@ -2418,7 +2522,8 @@ fn apply_window_flags(win: &AppWindow, s: &Settings) {
     win.set_show_filter(s.type_filter);
     win.set_show_preview(s.preview_pane);
     win.set_show_status(s.show_meta);
-    win.set_lines_per_row(s.clip_lines.max(1) as i32);
+    win.set_row_height(row_height_px(s.clip_lines, rail_shown(s), has_image_rows(s)).into());
+    win.set_has_image(has_image_rows(s));
     win.set_can_sequence(s.paste_sequence);
     win.set_can_special(s.special_paste);
     win.set_can_tags(s.tags_enabled);
@@ -2468,10 +2573,21 @@ fn join_texts(entries: &[Entry], sep: &str) -> String {
 /// `removed` 是 `(操作前的下标, 条目)`：撤销时按下标放回原位，
 /// 所以摘之前必须先用 `store.entries()` 记好下标（见 `Store::detach` 的说明）。
 /// `added` 是这次新造的条目（合并出来的那一条），撤销时先删掉它。
+/// `gen` 是这份快照的代号，见 `App::undo_gen`。
 struct Undo {
     label: String,
     removed: Vec<(usize, Entry)>,
     added: Vec<u64>,
+    gen: u64,
+}
+
+/// 撤销浮条在屏幕上停留的上限（毫秒）。到点自动作废，不靠人记得去点 ×。
+const UNDO_TTL_MS: u64 = 9000;
+
+/// 到期时这份退路还算不算「最新那一份」。对不上号 = 中间又攒了新的快照，
+/// 或用户已经点过「撤销」/「×」，那条延时就不该动现在的浮条。纯函数，可单测。
+fn undo_expiry_live(gen: u64, current: u64) -> bool {
+    gen == current
 }
 
 // --- 主题 ---
@@ -2512,8 +2628,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x282a30,
         alt: 0x232529,
         hover: 0x33363c,
-        field: 0x17181b,
-        border: 0x3a3d45,
+        field: 0x2a2c31,
+        border: 0x555965,
         text: 0xe8eaed,
         dim: 0x9aa0a6,
         seq: 0x24422d,
@@ -2528,8 +2644,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x17181c,
         alt: 0x121316,
         hover: 0x22242a,
-        field: 0x08090b,
-        border: 0x2b2d33,
+        field: 0x1a1e24,
+        border: 0x4c4f5a,
         text: 0xe6e8ea,
         dim: 0x878d96,
         seq: 0x16301e,
@@ -2544,8 +2660,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x18202f,
         alt: 0x141b28,
         hover: 0x1f2838,
-        field: 0x0b101b,
-        border: 0x2a3648,
+        field: 0x18233c,
+        border: 0x415470,
         text: 0xe6ecf6,
         dim: 0x8f9db4,
         seq: 0x1c3a30,
@@ -2560,8 +2676,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x152423,
         alt: 0x11201f,
         hover: 0x1c2e2d,
-        field: 0x091414,
-        border: 0x28403f,
+        field: 0x122929,
+        border: 0x395b59,
         text: 0xe2f0ee,
         dim: 0x8aa5a2,
         seq: 0x1b3b2c,
@@ -2576,8 +2692,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x1a2217,
         alt: 0x161d13,
         hover: 0x222c1e,
-        field: 0x0d120b,
-        border: 0x313d2b,
+        field: 0x1c2718,
+        border: 0x48593f,
         text: 0xe9efe1,
         dim: 0x97a48c,
         seq: 0x3a3317,
@@ -2592,8 +2708,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x1e1829,
         alt: 0x1a1424,
         hover: 0x272035,
-        field: 0x100c18,
-        border: 0x383048,
+        field: 0x271d3a,
+        border: 0x584c71,
         text: 0xeae5f3,
         dim: 0x9f96b3,
         seq: 0x233a29,
@@ -2608,8 +2724,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x221915,
         alt: 0x1d1512,
         hover: 0x2c211b,
-        field: 0x130e0b,
-        border: 0x3d2f27,
+        field: 0x2b2019,
+        border: 0x644d40,
         text: 0xf0e5d9,
         dim: 0xa8927e,
         seq: 0x2d3a20,
@@ -2624,7 +2740,7 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0x0d0f12,
         alt: 0x060708,
         hover: 0x1f2328,
-        field: 0x000000,
+        field: 0x161616,
         border: 0x6e7681,
         text: 0xffffff,
         dim: 0xc9d1d9,
@@ -2641,8 +2757,8 @@ const THEMES: [ThemeDef; 9] = [
         surface: 0xf9f4e7,
         alt: 0xeae1cc,
         hover: 0xded2b8,
-        field: 0xf6f0e0,
-        border: 0xd3c7ac,
+        field: 0xe8d9b1,
+        border: 0xad9764,
         text: 0x3b342a,
         dim: 0x7d7461,
         seq: 0xd7e5bb,
@@ -2724,7 +2840,7 @@ const SETTING_CARD_KEYS: [&str; 21] = [
     "复制后执行 命令 脚本 on-copy command hook",
     // 显示与搜索 6,7
     "搜索 正则 regex 前缀 包含 保留搜索词 search",
-    "列表 行数 多行 来源 时间 已粘贴 标记 筛选 chips 预览 特殊粘贴 lines meta preview",
+    "列表 行数 多行 来源 时间 字数 行尾 列 已粘贴 标记 筛选 chips 预览 特殊粘贴 lines meta preview",
     // 粘贴 8,9
     "投递 只写剪贴板 不模拟 逐字符 打字 回车 恢复 原剪贴板 延迟 毫秒 enter delay type",
     "序列 多选 分隔符 排序 移到最前 sequence",
@@ -3053,8 +3169,14 @@ struct App {
     marked: Arc<Mutex<Vec<u64>>>,
     /// 最近一次删除/合并的退路，浮条点「撤销」时照这份反向写回。
     undo: Arc<Mutex<Option<Undo>>>,
+    /// 「当前那份退路」的代号：任何让快照消失或换新的动作都递增它。
+    /// 挂在旧代号上的延时到期时先对一次号，对不上就说明这条退路早作废了，不该动手。
+    undo_gen: Arc<AtomicU64>,
     clip_before: Arc<Mutex<Option<String>>>,
     filter: Arc<Mutex<i32>>,
+    /// 列表光标所在行（-1 = 还没选过）。界面只在「下标变了」时报 `current-changed`，
+    /// 而 `refresh()` 重画整列时不会报，所以这里自己存一份，删完条目后预览才知道该填谁。
+    cursor: Arc<Mutex<i32>>,
     /// 标签页名单（CopyQ 的 Tabs）。关着时是 `[""]`，即单份历史。
     tabs: Arc<Mutex<Vec<String>>>,
     /// 当前只看这个标签（空 = 不过滤）。对应 CopyQ 点标签上的 tag 筛选。
@@ -3136,6 +3258,9 @@ impl App {
                 }
                 w.set_status_line(line.as_str().into());
             }
+            // 预览条（正文 + 头部那行来源）跟着整列一起重画，理由见 `remember_cursor`。
+            let cursor = *self.cursor.lock().unwrap();
+            self.refresh_preview(cursor);
         }
         refresh_tray(&s, &self.store);
     }
@@ -3276,12 +3401,25 @@ impl App {
             return;
         }
         let Some(w) = self.ui.upgrade() else { return };
-        let id = self.ids.lock().unwrap().get(index.max(0) as usize).copied();
-        let text = id
-            .and_then(|i| self.store.by_id(i))
-            .map(|e| e.text.chars().take(4000).collect::<String>())
-            .unwrap_or_default();
+        // -1 = 还没选过（刚启动、或列表空了）。这时两条都清空，别拿 0 行的内容冒充选中项。
+        let id = preview_target(&self.ids.lock().unwrap(), index);
+        let picked = id.and_then(|i| self.store.by_id(i));
+        let now = now_secs();
+        let (text, head) = match &picked {
+            Some(e) => (
+                e.text.chars().take(4000).collect::<String>(),
+                preview_meta(e, now),
+            ),
+            None => (String::new(), String::new()),
+        };
         w.set_preview_text(text.as_str().into());
+        w.set_preview_meta(head.as_str().into());
+    }
+
+    /// 记下光标行。`current-changed` 只在「下标变了」时报，`refresh()` 重画整列时
+    /// 报不到——删掉一条后光标还是 0，条目却换了一个，只靠回调预览会停在被删的那条上。
+    fn remember_cursor(&self, index: i32) {
+        *self.cursor.lock().unwrap() = index;
     }
 
     /// 显示面板：先记前台窗口，再按设置决定出现位置。
@@ -3387,21 +3525,47 @@ impl App {
         self.refresh();
     }
 
-    /// 攒一份撤销快照。已有快照先作废（补删它留下的位图文件）——一屏只留最近一条退路。
+    /// 攒一份撤销快照，并给这条退路上个「时限」。
+    /// 浮条是瞬时反馈，不该常驻占着列表下方的布局（NN/g 的渐进披露）；
+    /// 9 秒后由 `schedule_undo_expiry` 自动作废。撤销快照本身不受影响——
+    /// 作废只是丢掉这份退路（连带真删暂留的位图），数据没有丢。
     fn arm_undo(&self, label: String, removed: Vec<(usize, Entry)>, added: Vec<u64>) {
         if removed.is_empty() && added.is_empty() {
             return;
         }
         self.drop_undo();
-        *self.undo.lock().unwrap() = Some(Undo {
+        let snap = Undo {
             label,
             removed,
             added,
+            gen: self.undo_gen.fetch_add(1, Ordering::SeqCst) + 1,
+        };
+        self.schedule_undo_expiry(snap.gen);
+        *self.undo.lock().unwrap() = Some(snap);
+    }
+
+    /// 到点自动作废：只有「这份快照还是最新的那份」才动手，否则说明中间又删了
+    /// 一批（新的浮条顶上来了）或用户已经点过撤销/×，这条延时就该作废。
+    /// 沿用本文件其他延时动作的线程模型：后台 sleep + `invoke_from_event_loop` 回 UI 线程。
+    fn schedule_undo_expiry(&self, gen: u64) {
+        let a = self.clone();
+        let _ = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(UNDO_TTL_MS));
+            let _ = slint::invoke_from_event_loop(move || {
+                if !undo_expiry_live(gen, a.undo_gen.load(Ordering::SeqCst)) {
+                    return;
+                }
+                a.drop_undo();
+                a.refresh();
+            });
         });
     }
 
     /// 撤销作废：把 `Store::detach` 暂留的位图文件真删掉。
+    /// 任何让快照消失的路径（点撤销、点 ×、被新快照顶替、到点自动收）都要递增
+    /// `undo_gen`，否则挂在旧序号上的那条延时会在下一次删除时提前把新浮条收掉。
     fn drop_undo(&self) {
+        self.undo_gen.fetch_add(1, Ordering::SeqCst);
         let old = self.undo.lock().unwrap().take();
         if let Some(u) = old {
             let files: Vec<Entry> = u.removed.into_iter().map(|(_, e)| e).collect();
@@ -3513,6 +3677,9 @@ impl App {
     fn undo_last(&self) {
         let taken = self.undo.lock().unwrap().take();
         let Some(u) = taken else { return };
+        // 退路已经走过一次，递增代号让挂在它上面的那条延时作废
+        // （`drop_undo` 此时手里没快照，只做这件事）。
+        self.drop_undo();
         for id in u.added {
             if let Some(e) = self.store.remove(id) {
                 if e.is_image {
@@ -3993,8 +4160,10 @@ fn main() {
         multi: Arc::new(Mutex::new(false)),
         marked: Arc::new(Mutex::new(Vec::new())),
         undo: Arc::new(Mutex::new(None)),
+        undo_gen: Arc::new(AtomicU64::new(0)),
         clip_before: Arc::new(Mutex::new(None)),
         filter: Arc::new(Mutex::new(0)),
+        cursor: Arc::new(Mutex::new(-1)),
         tabs: Arc::new(Mutex::new(tabs)),
         tag: Arc::new(Mutex::new(String::new())),
         editor: Editor {
@@ -4190,10 +4359,13 @@ fn main() {
         });
     }
 
-    // --- 选中项变化：填预览面板 ---
+    // --- 选中项变化：记光标下标 + 填预览面板 ---
     {
         let a = app.clone();
-        ui.on_selection_changed(move |idx| a.refresh_preview(idx));
+        ui.on_selection_changed(move |idx| {
+            a.remember_cursor(idx);
+            a.refresh_preview(idx);
+        });
     }
 
     // --- 粘贴（双击 / Enter / 菜单 / 槽位热键）---
@@ -4887,15 +5059,15 @@ mod tests {
     /// 短的多行内容：一行装得下就整条显示完，不再因为「源文本有好几行」挂省略号。
     #[test]
     fn short_multiline_label_fills_the_row_instead_of_eliding() {
-        assert_eq!(make_label(&entry("one\nline"), 1, 480, false), "one ⏎ line");
-        assert_eq!(make_label(&entry("one"), 1, 480, false), "one");
+        assert_eq!(make_label(&entry("one\nline"), 1, 480, false, false), "one ⏎ line");
+        assert_eq!(make_label(&entry("one"), 1, 480, false, false), "one");
     }
 
     /// 省略号只在「按这一格容量真的放不下」时出现，而且长度远小于原来的 200 字死上限。
     #[test]
     fn long_text_is_truncated_by_row_capacity() {
         let long = entry(&"x".repeat(300));
-        let l = make_label(&long, 1, 480, false);
+        let l = make_label(&long, 1, 480, false, false);
         assert!(l.ends_with('…'));
         assert!(l.chars().count() < 120, "容量截断不该留到 {} 字", l.chars().count());
         assert!(!l.contains('⏎'));
@@ -4905,7 +5077,7 @@ mod tests {
     #[test]
     fn wide_chars_cost_more_room() {
         let zh = entry(&"汉".repeat(60));
-        let l = make_label(&zh, 1, 480, false);
+        let l = make_label(&zh, 1, 480, false, false);
         assert!(l.ends_with('…'));
         assert!(l.chars().count() <= 55, "汉字每行约 26 字，两行封顶");
     }
@@ -4913,34 +5085,224 @@ mod tests {
     #[test]
     fn multi_line_label_keeps_the_first_n_rows() {
         let e = entry("a\nb\nc\nd");
-        assert_eq!(make_label(&e, 3, 480, false), "a ⏎ b ⏎ c ⏎ d");
-        // 面板拉窄到 120px：容量只剩几十像素，第 4 行放不下要标出来。
-        assert_eq!(make_label(&e, 1, 120, true).chars().last(), Some('…'));
+        assert_eq!(make_label(&e, 3, 480, false, false), "a ⏎ b ⏎ c ⏎ d");
+        // 面板拉窄到 120px：容量只剩几十像素，第 2 行就放不下要标出来。
+        assert_eq!(make_label(&e, 1, 120, true, false).chars().last(), Some('…'));
     }
 
-    /// `clip_lines` 之外还有一行次要文字时，可视行数要少一行。
+    /// 行尾那一列（rail）吃的是**宽度**，不再是高度：`clip_lines` 说几行就几行。
+    /// 这一条替掉了旧的「meta 占一行可视高度」——那件事正是行高钉死 56px 的来处。
     #[test]
-    fn meta_line_costs_one_visible_row() {
-        assert_eq!(label_box(1, 480, false).1, 2);
-        assert_eq!(label_box(1, 480, true).1, 1);
-        assert_eq!(label_box(4, 480, false).1, 4);
+    fn rail_costs_width_not_height() {
+        assert_eq!(label_box(1, 480, false, false).1, 1);
+        assert_eq!(label_box(4, 480, true, false).1, 4);
+        // 关掉列 = 内容拿回那 104px；图片行还要再让出 40px 缩略图。
+        let plain = label_box(1, 480, false, false).0;
+        assert_eq!(label_box(1, 480, true, false).0, plain - 104.0);
+        assert_eq!(label_box(1, 480, false, true).0, plain - 40.0);
+    }
+
+    /// 行高只有一份公式（Rust 的 `row_height_px`），`.slint` 那边吃灌进来的值；
+    /// 行尾列宽在 Rust（`ROW_RAIL_W`）和 `.slint`（`RowLayout.rail-w`）各写了一次，
+    /// 这里把两边比回同一个数。以前只靠注释约束，注释会漂移。
+    ///
+    /// 锚点是拼出来的：字面量写在本文件里会让 `include_str!` 的门命中自己
+    /// （单边改 `.slint` 那份照样绿——control 真跑出来过，见 APPEARANCE.md）。
+    #[test]
+    fn row_height_and_label_box_agree_with_slint() {
+        let src = include_str!("main.rs");
+        let anchor = ["property <float> rail-", "w:"].concat();
+        let at = src
+            .find(anchor.as_str())
+            .unwrap_or_else(|| panic!("界面里找不到 {anchor}：行尾列那格改名了，这条门要同步改"));
+        let declared = src[at + anchor.len()..]
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect::<String>()
+            .parse::<f32>()
+            .unwrap_or_else(|e| panic!("行尾列宽读不出数字：{e}"));
+        assert!(
+            (declared - ROW_RAIL_W).abs() < 0.01,
+            "行尾列宽成了两个数：.slint 里 {declared}，Rust 的 ROW_RAIL_W 里 {ROW_RAIL_W}"
+        );
+
+        assert_eq!(row_height_px(1, false, false), 26.0);
+        assert_eq!(row_height_px(1, true, false), 30.0);
+        assert_eq!(row_height_px(3, true, false), 66.0);
+        // 图片行：缩略图 40px + 上下各 2px，撑到 44px 为止。
+        assert_eq!(row_height_px(1, false, true), 44.0);
+        assert_eq!(row_height_px(2, false, true), 46.0);
+        // 单行比旧形态（56px）省出来的高度，一屏要多看得到 4 条以上。
+        let old = 56.0f32;
+        let rows_old = (360.0 - 46.0 - 26.0) / old;
+        let rows_new = (360.0 - 46.0 - 26.0) / row_height_px(1, false, false);
+        assert!(rows_new - rows_old > 4.0, "紧凑行没省出屏幕：{rows_old} → {rows_new}");
+    }
+
+    /// control：锚点必须只命中 `.slint` 那一行声明，不能被门自己的文案顶替。
+    #[test]
+    fn rail_width_anchor_does_not_match_itself() {
+        let src = include_str!("main.rs");
+        let anchor = ["property <float> rail-", "w:"].concat();
+        let n = src.matches(anchor.as_str()).count();
+        assert_eq!(n, 1, "行尾列宽的锚点在文件里出现 {n} 次，门会读到错的那行");
     }
 
     #[test]
     fn image_label_is_untouched() {
         let mut e = entry("图片 800x600");
         e.is_image = true;
-        assert_eq!(make_label(&e, 1, 480, false), "图片 800x600");
+        assert_eq!(make_label(&e, 1, 480, false, false), "图片 800x600");
     }
 
     #[test]
     fn human_age_boundaries() {
-        assert_eq!(human_age(100, 130), "刚刚");
-        assert_eq!(human_age(0, 120), "2 分钟前");
-        assert_eq!(human_age(0, 7200), "2 小时前");
-        assert_eq!(human_age(0, 172800), "2 天前");
+        assert_eq!(human_age_compact(100, 130), "刚刚");
+        assert_eq!(human_age_compact(0, 120), "2分");
+        assert_eq!(human_age_compact(0, 7200), "2小时");
+        assert_eq!(human_age_compact(0, 172800), "2天");
         // 时钟回拨不能给出负数
-        assert_eq!(human_age(500, 100), "刚刚");
+        assert_eq!(human_age_compact(500, 100), "刚刚");
+        // 行尾列只有 104px：最坏的一档也得装得下（7 个全角 ≈ 112px 就已经超了）
+        assert!(human_age_compact(0, 86_400 * 30).chars().count() <= 5);
+    }
+
+    /// 来源被挪出行尾列之后，界面上只剩预览条头部这一处能看到它。
+    /// 这一条门钉住那句话还在、空来源也得说成「未知来源」而不是画个空格。
+    #[test]
+    fn preview_header_is_the_only_home_for_source() {
+        let mut e = entry("hello");
+        e.source = "chrome".to_string();
+        e.ts = 0;
+        assert_eq!(
+            preview_meta(&e, 7200),
+            "来源 chrome · 2小时 · 5字",
+            "预览头部那句话变了——同步改 rail_shown 的注释和 APPEARANCE.md"
+        );
+        e.source = String::new();
+        assert_eq!(preview_meta(&e, 10), "来源 未知来源 · 刚刚 · 5字");
+        // 字数按字符不按字节：中文条目报「3字」，不是 9。
+        let zh = entry("剪贴板");
+        assert_eq!(preview_meta(&zh, 0), "来源 未知来源 · 刚刚 · 3字");
+    }
+
+    /// 预览取的是**记忆里的光标行**，不是「下标变过一次」那个事件：
+    /// 删掉一条后下标没变、条目换了人，只靠 `current-changed` 预览会停在被删的那条上。
+    #[test]
+    fn preview_follows_the_cursor_not_the_change_event() {
+        assert_eq!(preview_target(&[7, 8, 9], 1), Some(8));
+        // 还没选过 / 列表空了：不给 id，预览清空而不是冒充第 0 行。
+        assert_eq!(preview_target(&[7, 8, 9], -1), None);
+        assert_eq!(preview_target(&[], 0), None);
+        // 删到只剩两条时光标可能还停在 5：越界同样清空。
+        assert_eq!(preview_target(&[7, 8], 5), None);
+    }
+
+    /// 三份 docs 里的 `src/main.rs:行号` 锚点必须还指着它旁边说的那个符号。
+    /// 本轮改码两次把整片锚点挪错位（另有 2 个锚点在改动之前就已经指错），
+    /// 行号锚点没有门 = 写完即坏，读文档的人照着跳过去会看到无关的代码。
+    ///
+    /// 配对方式：**就近**——每个锚点拿它左右两侧那段文字里反引号括起来的标识符当候选，
+    /// 要求候选里至少一个出现在目标行 ±3 行内。这样才拦得住「单个锚点指错」，
+    /// 而不只是「整片漂移」——先前按行做「本行任一锚点命中即算过」的或判定，
+    /// control 把一个锚点改成 `:100` 照样绿（同一行另一个好锚点把它的错盖掉了）。
+    /// 两侧都没有英文标识符的锚点（`☑`、「选项…」这种）核不了，跳过并计数。
+    /// 比较时把 `-` 和 `_` 当一个字符：Slint 侧写 kebab（`capture-paused`），文档写 snake。
+    #[test]
+    fn doc_line_anchors_still_point_at_their_symbols() {
+        let flat = |s: &str| s.replace('-', "_");
+        let lines: Vec<String> = include_str!("main.rs").lines().map(|l| flat(l)).collect();
+        let docs = [
+            ("APPEARANCE.md", include_str!("../docs/APPEARANCE.md")),
+            ("DITTO-PARITY.md", include_str!("../docs/DITTO-PARITY.md")),
+            ("COPYQ-PARITY.md", include_str!("../docs/COPYQ-PARITY.md")),
+        ];
+        let words = |seg: &str| -> Vec<String> {
+            seg.split('`')
+                .skip(1)
+                .step_by(2)
+                .flat_map(|s| s.split(|c: char| !c.is_alphanumeric() && c != '_'))
+                .filter(|t| t.len() >= 5 && t.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .map(|t| flat(t))
+                .collect()
+        };
+        let mut checked = 0usize;
+        let mut unchecked = 0usize;
+        let mut stale: Vec<String> = Vec::new();
+        for (name, body) in docs {
+            for line in body.lines() {
+                // 每个锚点 = 一个 `main.rs:数字`（链接的文字部分），span_end 把它的
+                // `](../src/main.rs#L数字)` 一起吞掉，这样左右两段文字才只属于这一个锚点。
+                let hits: Vec<(usize, usize, usize)> = line
+                    .match_indices("main.rs:")
+                    .filter_map(|(at, _)| {
+                        let head = &line[at + "main.rs:".len()..];
+                        let digits: String = head.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        let n = digits.parse::<usize>().ok()?;
+                        let num_end = at + "main.rs:".len() + digits.len();
+                        let span_end = match line[num_end..].split_once(')') {
+                            Some((pre, _)) if pre.starts_with("](") => num_end + pre.len() + 1,
+                            _ => num_end,
+                        };
+                        Some((at, n, span_end))
+                    })
+                    .collect();
+                for (k, (at, n, span_end)) in hits.iter().enumerate() {
+                    let seg_left = if k == 0 {
+                        &line[..*at]
+                    } else {
+                        &line[hits[k - 1].2..*at]
+                    };
+                    let seg_right = match hits.get(k + 1) {
+                        Some((next_at, _, _)) => &line[*span_end..*next_at],
+                        None => &line[*span_end..],
+                    };
+                    let mut candidates = words(seg_left);
+                    candidates.extend(words(seg_right));
+                    checked += 1;
+                    assert!(
+                        *n >= 1 && *n <= lines.len(),
+                        "{name}:{n} 越界（main.rs 只有 {} 行）",
+                        lines.len()
+                    );
+                    if candidates.is_empty() {
+                        unchecked += 1;
+                        continue;
+                    }
+                    let lo = (*n - 1).saturating_sub(3);
+                    let window = lines[lo..(*n + 2).min(lines.len())].join("\n");
+                    if !candidates.iter().any(|c| window.contains(c.as_str())) {
+                        stale.push(format!(
+                            "{name}:{n} 附近找不回它旁边说的 {}（本行：{}）",
+                            candidates.join("/"),
+                            line.trim()
+                        ));
+                    }
+                }
+            }
+        }
+        // 至少 35 个：docs 里带符号名的锚点有四十多处，掉到这个数以下说明锚点写法
+        // 或 docs 结构变了，门已经核不到东西（本轮 control 真撞出来过一次「门在空跑」）。
+        assert!(checked > 35, "只核对了 {checked} 个锚点，八成是锚点写法变了、门没在测东西");
+        assert!(stale.is_empty(), "文档锚点漂了：\n{}", stale.join("\n"));
+        println!(
+            "锚点核对：{checked} 个，其中 {unchecked} 个两侧没有英文标识符（核不了）"
+        );
+    }
+
+    /// 撤销条的自动作废只认「最新那份退路」：代号对不上就不动手，
+    /// 否则上一次删除挂着的延时会把刚顶上来的新浮条提前收掉。
+    #[test]
+    fn undo_expiry_only_fires_for_the_newest_snapshot() {
+        assert!(undo_expiry_live(3, 3));
+        assert!(!undo_expiry_live(3, 4), "新快照顶上来后，旧延时不该动手");
+        assert!(!undo_expiry_live(4, 3), "代号倒退同样要挡住");
+        // 时限要「读得完又不用一直等」：跑出这个区间就是两头都不成立。
+        assert!(
+            (4000..=15000).contains(&UNDO_TTL_MS),
+            "撤销条停留时限跑偏：{UNDO_TTL_MS}ms"
+        );
     }
 
     #[test]
@@ -5165,20 +5527,52 @@ mod tests {
                 t.name,
                 contrast(t.dim, t.bg)
             );
-            // 输入槽必须比窗体更「凹」，否则搜索框和背景糊成一片。
+            // 输入槽底色必须夹在窗底与悬停色之间：深色抬起、浅色沉下。
+            // 上一轮写的是「field 必须比 bg 更凹」，但深色主题本来就贴着黑，
+            // 往下没有余量（bg 明度 0.004 时算不出更暗还能有对比的颜色），
+            // 所以凹向只留给浅色，深色的槽改成抬起。
             if t.dark {
                 assert!(
-                    luma(t.field) <= luma(t.bg) + 1e-4,
-                    "{}: field 没有比 bg 更暗",
+                    luma(t.bg) < luma(t.field) && luma(t.field) < luma(t.hover),
+                    "{}: 深色主题的 field 必须抬起在 bg 与 hover 之间",
                     t.name
                 );
             } else {
                 assert!(
-                    luma(t.field) >= luma(t.bg) - 1e-4,
-                    "{}: field 没有比 bg 更亮",
+                    luma(t.hover) < luma(t.field) && luma(t.field) < luma(t.bg),
+                    "{}: 浅色主题的 field 必须沉在 hover 与 bg 之间",
                     t.name
                 );
             }
+        }
+    }
+
+    /// 搜索框必须一眼看着就是「输入的地方」。上一轮把它收成透明底 + 一条 1px
+    /// 下划线，实测 9 套主题 bg/field 只有 1.02–1.08（等于同色）、bg/border 只有
+    /// 1.4–1.6，用户直接反馈「主界面看不到搜索框」。这条门钉死三个数：
+    /// 描边对窗底 >= 2.2（1px 线要看得见）、槽底对窗底 >= 1.12（框有起伏感）、
+    /// 描边对槽底 >= 1.6（框的内外两侧都得有边）。
+    #[test]
+    fn theme_input_slot_is_visible() {
+        for t in THEMES.iter() {
+            assert!(
+                contrast(t.border, t.bg) >= 2.2,
+                "{}: border/bg 只有 {:.2}，1px 细线等于没画",
+                t.name,
+                contrast(t.border, t.bg)
+            );
+            assert!(
+                contrast(t.field, t.bg) >= 1.12,
+                "{}: field/bg 只有 {:.2}，搜索框和窗底糊成一片",
+                t.name,
+                contrast(t.field, t.bg)
+            );
+            assert!(
+                contrast(t.border, t.field) >= 1.6,
+                "{}: border/field 只有 {:.2}，框边贴着自己的底色就看不出边界",
+                t.name,
+                contrast(t.border, t.field)
+            );
         }
     }
 
@@ -5227,6 +5621,27 @@ mod tests {
         assert!(THEMES.iter().filter(|t| t.dark).count() >= 7);
         assert!(THEMES[0].dark);
         assert!(!THEMES[THEMES.len() - 1].dark);
+    }
+
+    /// 自绘表面一律直角：这条界面是个随按随收的小组件，圆角卡片 + 渐变色带把它
+    /// 撑成了「窗口应用」的分量（见 docs/APPEARANCE.md「没有圆角」）。
+    /// 层级只许用 1px 细线、留白和状态色表达。要破这条规矩就改这个测试并写清理由。
+    ///
+    /// 两个属性名是拼出来的：这个测试用 `include_str!` 把本文件读成字符串再搜，
+    /// 字面量要是写在自己写的代码或说明里，搜索结果必然命中自己，门永远红。
+    #[test]
+    fn no_self_drawn_corner_radius_or_gradient() {
+        let src = include_str!("main.rs");
+        let rounded = ["border-", "radius"].concat();
+        let shade = ["@", "linear", "-gradient"].concat();
+        assert!(
+            !src.contains(rounded.as_str()),
+            "界面里出现了圆角半径属性：自绘表面一律直角，不要用圆角卡片"
+        );
+        assert!(
+            !src.contains(shade.as_str()),
+            "界面里出现了渐变：分层只走 1px 细线和主题阶梯，不铺色带"
+        );
     }
 }
 
