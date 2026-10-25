@@ -42,12 +42,32 @@ RIGHT_SLACK = 46
 BAR_RIGHT_SLACK = 24
 # 深色主题的 Theme.border 实测值（导航区下面那根线整行都是它）。
 # 分隔线的断言按颜色认，不按亮度：它和面板底只差 22，用 `bands()` 那套阈值 40 认不出来。
-BORDER_RGB = (72, 89, 63)
+# warm 档是同一根线在米色主题下的实测值——线的位置两档必须一样，所以颜色也得按档取。
+BORDER_RGB = {"dark": (72, 89, 63), "warm": (173, 151, 100)}
 BORDER_TOL = 12
 # 一行的槽位高、底栏高：用来把「像素里的分隔线位置」和 Rust 里的算术对上。
 FOOTER_H, NAV_LINE_Y, LIST_TOP_MEASURED = 26, 51, 52
+# chips 每开一行把导航区撑高 24px（chip 22 + padding-top 2）。Rust 的 CHIP_ROW_H 是同一个数，
+# 由 `chip_rows_shrink_the_viewport` 从 .slint 读回来钉；这里只认像素。
+CHIP_ROW_H = 24
+# 视口高 → 一屏整槽条数（单行 / 带行尾列 / 带缩略图 / 三行）。Rust 的 list_viewport_h 算同一件事。
+ROWS_PER_SCREEN = {282: (10, 9, 6, 4), 234: (9, 7, 5, 3)}
 # 带缩略图的那一档，行的文字起点本来就该往后挪一格，左边距断言不适用。
 THUMB_X0, THUMB_X1 = 12, 52
+# 底栏右下版本号那一格：右边缘离边框的余量（padding-right 12 + 字形右侧空隙 ~1）。
+VERSION_SLACK_MIN, VERSION_SLACK_MAX = 6, 16
+VERSION_W_MIN = 16
+# 空态整组内容必须水平居中：允许 2px 的抖动。
+CENTER_TOL = 2
+# 选中行底色（深色主题下 Palette.selection-background 的实测值）。
+SELECTION_RGB = (0, 120, 212)
+SELECTION_TOL = 12
+# 类型筛选 chips：一颗 30px 宽、间隔 16px，四颗（全部 / 文本 / 图片 / 文件）。
+CHIP_W, CHIP_GAP, CHIP_N = 30, 16, 4
+# 点亮那颗是 Theme.text（实测 206~230），没点的是 Theme.dim（实测 135~178）。
+CHIP_LIT_MIN, CHIP_DIM_MAX = 200, 190
+# 底栏左侧读数：右侧按键提示组从 x=317 才开始（实拍），左簇按这条线切。
+FOOTER_LEFT_ZONE_END = 300
 
 
 def load(path):
@@ -70,7 +90,9 @@ def bands(px, w, h, bg, y0, y1, x0, x1, skip_solid=True):
     out, start = [], None
     for y in range(y0, y1):
         cols = [x for x in range(x0, x1) if hit(x, y)]
-        on = bool(cols) and (skip_solid or len(cols) < 0.9 * span)
+        # 写反过一次：`skip_solid or …` 让「跳过实心行」这个开关永远是开的，
+        # 光标行那种整行通栏的选中底色因此被当成一行文字（row_sel 实拍暴露）。
+        on = bool(cols) and (not skip_solid or len(cols) < 0.9 * span)
         if on and start is None:
             start = y
         if not on and start is not None:
@@ -86,20 +108,28 @@ def bands(px, w, h, bg, y0, y1, x0, x1, skip_solid=True):
     return spans
 
 
-def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD):
+def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD, list_top=LIST_TOP):
     px, w, h, bg = load(path)
     fails = []
-    hdr = bands(px, w, h, bg, HEADER_TOP, HEADER_BOTTOM, 0, w)
+    # 搜索框那一格是通栏的 1px 边框，正好是「实心行」——按 skip_solid 的默认会被跳掉，
+    # 于是只剩占位文字被当成框宽（narrow 档实拍量出 26%，看着像缺陷其实是门在骗自己）。
+    hdr = bands(px, w, h, bg, HEADER_TOP, HEADER_BOTTOM, 0, w, skip_solid=False)
     box = max((s[3] - s[2] + 1) for s in hdr) if hdr else 0
     if box < 0.6 * w:
         fails.append(f"{name}: 搜索框只横跨 {box}px（{box / w:.0%} 面板宽），没占满一行")
+    # 右边缘还得留出一个右边距：贴到 x=w-1 = 内容列比窗口还宽、右边整条被裁
+    # （narrow.png 实拍 316 窗口里框画到 x=315，因为通栏尺寸的绑定压过了设置）。
+    if hdr:
+        slack = w - 1 - max(s[3] for s in hdr)
+        if not (6 <= slack <= 16):
+            fails.append(f"{name}: 搜索框右边缘离边框 {slack}px，应是右边距 12px 上下（≤0 = 内容列没跟着窗口缩）")
 
     # 认「行」：不带缩略图的那几档整行宽度扫（短标签只有几个字，从 x=56 扫会把
     # 它漏掉、只剩行尾列，行距就跟着假抖）；带缩略图/勾选框的那两档反过来必须
     # 只扫标签列，否则 40px 的图块和行首选中竖条会把上下两行的带粘成一条。
     # 右边界收到 w-2：选中行外面那一圈 1px 描边在 x=0 和 x=479 各留一根竖线，
     # 两条选中行相邻时会被它粘成一条 53px 的高带（多选档实拍）。
-    ls = [s for s in bands(px, w, h, bg, LIST_TOP, list_bottom, x0, w - 2) if s[1] - s[0] >= 6]
+    ls = [s for s in bands(px, w, h, bg, list_top, list_bottom, x0, w - 2) if s[1] - s[0] >= 6]
     if len(ls) < 5:
         fails.append(f"{name}: 只认出 {len(ls)} 条文字带，夹具本该有 9 行")
     if not thumb:
@@ -108,7 +138,7 @@ def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD
                 fails.append(f"{name}: y={a}..{b} 那行的文字从 x={left} 才开始（左边距应是 {pad}±{LEFT_TOL}）")
     else:
         # 这一档只核缩略图真画出来了：图块要顶在左边距上、宽约 40px。
-        tb = bands(px, w, h, bg, LIST_TOP, list_bottom, 0, LABEL_X0, skip_solid=False)
+        tb = bands(px, w, h, bg, list_top, list_bottom, 0, LABEL_X0, skip_solid=False)
         got = [s for s in tb if s[2] <= LEFT_PAD + 2 and s[3] >= THUMB_X1 - 14]
         if not got:
             fails.append(f"{name}: 没在 x={THUMB_X0}..{THUMB_X1} 认出 40px 缩略图")
@@ -126,44 +156,48 @@ def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD
     return fails
 
 
-# 每档期望出现的通栏分隔线（只量 y≥200 那一段，上面的搜索框边框和贴片不算）。
+# 每档 y≥200 段该出现的通栏分隔线；没列在这里的档只该有底栏那一条。
 # 334 = 面板 360 − 底栏 26：底栏那根线必须贴在条带**顶上**。
 # 修之前它在 y=347（= 334+13，条带的竖直中间），把底栏那行读数从中间划断；
 # 多选栏的在 317（条带 300..333 的正中）、预览条的在 282（条带 230..333 的正中）。
 DIVIDERS = {
-    "default": [334],
-    "rail_on": [334],
-    "img_on": [334],
-    "lines3": [334],
-    "narrow": [334],
-    "undo_bar": [334],
     "preview_on": [230, 334],
     "multi_on": [300, 334],
 }
+# 每档开几行 chips（类型筛选 + 标签筛选）：默认 0，chips_on 两行都开。
+CHIP_ROWS = {"chips_on": 2, "text_only": 2}
 
 
-def measure_dividers(name, path):
-    """通栏 1px 分隔线落在哪一行，以及列表视口到底多高。"""
+def measure_dividers(name, path, theme="dark"):
+    """导航区下面那根线 + 通栏分隔线落在哪一行，以及列表视口到底多高。"""
     rgb = Image.open(path).convert("RGB")
     w, h = rgb.size
     px = rgb.load()
-    near = lambda c: sum(abs(a - b) for a, b in zip(c, BORDER_RGB)) <= BORDER_TOL  # noqa: E731
-    got = [y for y in range(200, h) if sum(1 for x in range(w) if near(px[x, y])) > 0.85 * w]
+    want = BORDER_RGB[theme]
+    near = lambda c: sum(abs(a - b) for a, b in zip(c, want)) <= BORDER_TOL  # noqa: E731
+    full = [y for y in range(h) if sum(1 for x in range(w) if near(px[x, y])) > 0.85 * w]
     fails = []
-    if got != DIVIDERS[name]:
-        fails.append(f"{name}: 通栏分隔线在 y={got}，应是 {DIVIDERS[name]}——不写 y 的线会掉到条带正中")
-    # 视口高：底栏那根线的 y 减去列表起点。Rust 的 LIST_VIEWPORT_H 必须和这个是同一个数，
+    # 搜索框的上下边框（y=7 / 38）也是通栏的，从 40 起才算导航区下面那根。
+    nav = [y for y in full if 40 <= y < 200]
+    nav_want = [NAV_LINE_Y + CHIP_ROW_H * CHIP_ROWS.get(name, 0)]
+    if nav != nav_want:
+        fails.append(f"{name}: 导航区下面的线在 y={nav}，应是 {nav_want}——列表起点跟着它走")
+    got = [y for y in full if y >= 200]
+    if got != DIVIDERS.get(name, [334]):
+        fails.append(f"{name}: 通栏分隔线在 y={got}，应是 {DIVIDERS.get(name, [334])}——不写 y 的线会掉到条带正中")
+    # 视口高 = 底栏那根线 − 列表起点。Rust 的 list_viewport_h 必须和这个是同一个数，
     # 「一屏几条」两边才算的一件事。
-    if got and got[-1] == h - FOOTER_H:
-        vp = got[-1] - LIST_TOP_MEASURED
-        if vp != 282:
-            fails.append(f"{name}: 列表视口量出来 {vp}px，和 Rust 里那套算术的 282 不是同一个数")
+    if got and got[-1] == h - FOOTER_H and nav:
+        vp = got[-1] - (nav[0] + 1)
+        want_rows = ROWS_PER_SCREEN.get(vp)
+        if want_rows is None:
+            fails.append(f"{name}: 列表视口量出来 {vp}px，{sorted(ROWS_PER_SCREEN)} 里没有这一档")
         else:
-            rows = {k: vp // k for k in (26, 30, 44, 66)}
-            print(f"  {name:11s} 分隔线 y={got}  视口 {vp}px  一屏整槽 "
-                  f"单行{rows[26]} 开列{rows[30]} 带图{rows[44]} 三行{rows[66]}")
-            if rows[26] != 10 or rows[30] != 9 or rows[44] != 6 or rows[66] != 4:
-                fails.append(f"{name}: 一屏条数和 docs 里的数不符：{rows}")
+            rows = tuple(vp // k for k in (26, 30, 44, 66))
+            print(f"  {name:11s} 线 y={nav[0]}/{got}  视口 {vp}px  一屏整槽 "
+                  f"单行{rows[0]} 开列{rows[1]} 带图{rows[2]} 三行{rows[3]}")
+            if rows != want_rows:
+                fails.append(f"{name}: 一屏条数 {rows} 和 docs 里的 {want_rows} 不符")
     elif got:
         fails.append(f"{name}: 底栏分隔线不在 y={h - FOOTER_H}（最后一条 {got[-1]}），底栏那格的位置不对")
     return fails
@@ -215,27 +249,471 @@ def measure_bar(name, path, accent):
     return fails
 
 
+def xclusters(px, w, y0, y1, bg, gap=3, thresh=40):
+    """[y0,y1) 横条里按 x 分成几簇文字（簇间留白 >gap 就断开）。"""
+    cols = [x for x in range(w) if any(abs(px[x, y] - bg) > thresh for y in range(y0, y1))]
+    out = []
+    for x in cols:
+        if out and x - out[-1][1] <= gap:
+            out[-1][1] = x
+        else:
+            out.append([x, x])
+    return [(a, b) for a, b in out]
+
+
+def measure_footer(name, path):
+    """底栏右下那一格版本号画没画、贴不贴右边距；左侧那句读数必须贴左边距。
+
+    0.1.12 补这条是因为出图通道自己漏灌了 `set_app_version`：那条通道在单实例交接
+    之前就 exit，而版本号是 main() 在交接之后才灌的，于是底栏右格一直是空的，
+    「底栏画了什么」以前根本没有像素断言在管。
+    左侧那句从本轮起每档都该有：以前它被「行尾显示时间与字数」那颗开关连带关掉，
+    默认装机的底栏只剩右侧按键提示（实拍：左簇起 x=317）。
+    """
+    px, w, h, bg = load(path)
+    cls = xclusters(px, w, h - FOOTER_H + 1, h - 1, bg)
+    fails = []
+    if not cls:
+        return [f"{name}: 底栏 y={h - FOOTER_H + 1}..{h - 2} 里没有任何文字簇，那行读数没画出来"]
+    right = cls[-1][1]
+    slack = w - 1 - right
+    if right - cls[-1][0] + 1 < VERSION_W_MIN:
+        fails.append(f"{name}: 底栏最右一簇只有 {right - cls[-1][0] + 1}px 宽，版本号那么长的串画不下")
+    elif not (VERSION_SLACK_MIN <= slack <= VERSION_SLACK_MAX):
+        fails.append(f"{name}: 底栏最右一簇的右边缘在 x={right}，离边框 {slack}px（应在 {VERSION_SLACK_MIN}..{VERSION_SLACK_MAX}，即贴右边距）")
+    left = cls[0][0]
+    if left > LEFT_PAD + LEFT_TOL:
+        fails.append(f"{name}: 底栏左侧那句读数没画——最左的墨在 x={left}，那是靠右对齐的按键提示"
+                     f"（读数该从 {LEFT_PAD}±{LEFT_TOL} 起笔）")
+    print(f"  {name:11s} 底栏 {len(cls)} 簇  左簇起 x={left}  右簇 x={cls[-1][0]}..{right}  余量 {slack}px")
+    return fails
+
+
+def measure_hint(name, path, want):
+    """空态（还没复制过 / 搜不到）：图标 + 文字整组水平居中，顶格那颗得是单个字形。"""
+    px, w, h, bg = load(path)
+    ls = [s for s in bands(px, w, h, bg, LIST_TOP_MEASURED, h - FOOTER_H, 0, w) if s[1] - s[0] >= 5]
+    fails = []
+    if len(ls) != want:
+        return [f"{name}: 列表区认出 {len(ls)} 条带，这一档该是图标 + {want - 1} 行提示"], None
+    mid = (w - 1) / 2
+    for a, b, x0, x1 in ls:
+        c = (x0 + x1) / 2
+        if abs(c - mid) > CENTER_TOL:
+            fails.append(f"{name}: y={a}..{b} 那条内容中心在 x={c}，离面板中线 {mid} 有 {abs(c - mid):.1f}px（应 ≤{CENTER_TOL}）——空态要居中")
+    a, b, x0, x1 = ls[0]
+    wide, tall = x1 - x0 + 1, b - a + 1
+    if wide > 30 or tall > 26:
+        fails.append(f"{name}: 第一条带 {wide}x{tall}px 不像单个图标（应 ≤30x26），空态顶格该是一颗 🗂/🔍 而不是整行字")
+    print(f"  {name:11s} 提示 {len(ls)} 条带  图标 {wide}x{tall} @ x={(x0 + x1) // 2} y={a}..{b}  "
+          f"居中偏差 {max(abs((s[2] + s[3]) / 2 - mid) for s in ls):.1f}px")
+    return fails, ls[0]
+
+
+def compare_icons(path_a, band_a, path_b, band_b):
+    """两张空态屏的图标必须是两颗不同的字形。
+
+    0.1.12 之前两档共用一颗 🗂：搜索无结果那里画一个空文件柜，说的是「你还没复制过
+    东西」，可下面那行字已经换了主语（「换个词试试」）。界面上同一句反话不能有两个意思。
+    """
+    def crop(path, band):
+        a, b, x0, x1 = band
+        im = Image.open(path).convert("L")
+        cx, cy = (x0 + x1) // 2, (a + b) // 2
+        return list(im.crop((cx - 16, cy - 16, cx + 16, cy + 16)).getdata())
+
+    da, db = crop(path_a, band_a), crop(path_b, band_b)
+    diff = sum(1 for x, y in zip(da, db) if abs(x - y) > 40)
+    if diff < 100:
+        return [f"empty_hist / no_match: 两档的图标 32x32 盒里只有 {diff}/{len(da)} 个像素不同——"
+                "「还没内容」和「搜不到」共用一颗字形，等于在说两件不同的事"], None
+    print(f"  {'icons':11s} 两颗图标 {diff}/{len(da)} 像素不同（🗂 vs 🔍）")
+    return [], diff
+
+
+def measure_stripe(name, path, index=None, row_h=26, top=LIST_TOP_MEASURED):
+    """光标行左侧那道 2px 强调色竖条：在不在、在不在「列表起点 + 下标 × 行高」上。
+
+    滚动定位算的就是这个乘积，竖条画错一格 = 点第 5 行选中第 6 行的那种错。
+    """
+    rgb = Image.open(path).convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    y1 = h - FOOTER_H
+    ys = [y for y in range(top, y1)
+          if any(px[x, y][2] > 180 and px[x, y][1] > 150 and px[x, y][0] < 180 for x in range(0, 2))]
+    runs = []
+    for y in ys:
+        if runs and y - runs[-1][1] <= 1:
+            runs[-1][1] = y
+        else:
+            runs.append([y, y])
+    runs = [(a, b) for a, b in runs]
+    if index is None:
+        if runs:
+            return [f"{name}: 没有光标行，列表区却画了强调色竖条 {runs}——光标状态漏进了这一档"]
+        print(f"  {name:11s} 无光标 → 无竖条")
+        return []
+    want = (top + index * row_h, top + (index + 1) * row_h - 1)
+    if runs != [want]:
+        return [f"{name}: 第 {index} 行的竖条量出来 {runs}，应是 [{want}]（= 列表起点 {top} + 下标 × 行高 {row_h}）"]
+    print(f"  {name:11s} 光标行 {index} 竖条 y={want[0]}..{want[1]}（{top}+{index}×{row_h}）")
+    return []
+
+
+def measure_chips(path):
+    """chips 行：选中那颗的 2px 下划线贴在左边距上，一行一条，两条之间隔一个 chip 行高。"""
+    rgb = Image.open(path).convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+
+    def acc(y):
+        return [x for x in range(w)
+                if px[x, y][2] > 180 and px[x, y][1] > 150 and px[x, y][0] < 180]
+
+    runs = []
+    for y in range(LIST_TOP_MEASURED, NAV_LINE_Y + 2 * CHIP_ROW_H):
+        xs = acc(y)
+        if not xs:
+            continue
+        if runs and y - runs[-1][0] == runs[-1][3] and xs[0] == runs[-1][1] and xs[-1] == runs[-1][2]:
+            runs[-1] = (runs[-1][0], xs[0], xs[-1], runs[-1][3] + 1)
+        else:
+            runs.append((y, xs[0], xs[-1], 1))
+    fails = []
+    if len(runs) != 2:
+        return [f"chips_on: 选中 chips 的下划线量到 {len(runs)} 条 {runs}，两行 chips 各该点亮一颗"]
+    for i, (y, x0, x1, tall) in enumerate(runs):
+        if x0 != LEFT_PAD:
+            fails.append(f"chips_on: 第 {i + 1} 条下划线从 x={x0} 起，没贴在左边距 {LEFT_PAD} 上")
+        if tall != 2:
+            fails.append(f"chips_on: 第 {i + 1} 条下划线 {tall}px 高，应是 2px")
+    if runs[1][0] - runs[0][0] != CHIP_ROW_H:
+        fails.append(f"chips_on: 两条下划线相隔 {runs[1][0] - runs[0][0]}px，Rust 的 CHIP_ROW_H 里 {CHIP_ROW_H}")
+    print("  chips_on    下划线 " + " / ".join(f"y={y}..{y + t - 1} x={x0}..{x1}" for y, x0, x1, t in runs))
+    return fails
+
+
+def measure_chip_active(name, path, want):
+    """类型 chips 行里点亮的是哪一颗：按字形最亮度取，不按下划线。
+
+    下划线那条 Rectangle 写着 `animate background { duration: 120ms }`，而无头出图
+    不跑事件循环——快照永远是动画的起始帧，改完属性立刻拍，下划线还停在上一颗上
+    （text_only.png 实拍：模型侧 filter=1、列表 7 行，下划线仍在 x=12..41）。
+    文字颜色那一条没套 animate，所以「哪颗被点亮」只能量它。
+    """
+    px, w, h, bg = load(path)
+    lums = []
+    for i in range(CHIP_N):
+        x0 = LEFT_PAD + i * (CHIP_W + CHIP_GAP)
+        lums.append(max(px[x, y] for y in range(56, 68) for x in range(x0, x0 + CHIP_W)))
+    got = max(range(CHIP_N), key=lambda i: lums[i])
+    fails = []
+    if got != want:
+        fails.append(f"{name}: chips 行点亮的是第 {got} 颗（最亮 {[round(v) for v in lums]}），"
+                     f"这一档该点第 {want} 颗——筛选改了数据却没改界面")
+    if lums[got] < CHIP_LIT_MIN:
+        fails.append(f"{name}: 点亮那颗最亮只有 {lums[got]}，低于 {CHIP_LIT_MIN}——它没被画成 Theme.text")
+    rest = [v for i, v in enumerate(lums) if i != got]
+    if max(rest) > CHIP_DIM_MAX:
+        fails.append(f"{name}: 没点亮的那几颗里有 {max(rest)} 亮度的，高于 {CHIP_DIM_MAX}——点亮和没点亮分不开")
+    print(f"  {name:11s} chips 点亮第 {got} 颗  最亮 {lums[got]}（其余 ≤{max(rest)}）")
+    return fails
+
+
+def measure_selection(name, path, index, row_h=26, top=LIST_TOP_MEASURED):
+    """选中行的底色必须铺满整行、且只铺光标那一格。
+
+    只铺到文字末端是这种版式最常见的错（行看起来像被截短）；铺满但串到上下格，
+    说明槽位算式和 `measure_stripe` 量的那道竖条不一致。
+    """
+    rgb = Image.open(path).convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    y1 = h - FOOTER_H
+
+    def hit(x, y):
+        c = px[x, y]
+        return all(abs(c[i] - SELECTION_RGB[i]) < SELECTION_TOL for i in range(3))
+
+    ys = [y for y in range(top, y1) if any(hit(x, y) for x in range(2, w))]
+    runs = []
+    for y in ys:
+        if runs and y - runs[-1][1] <= 1:
+            runs[-1][1] = y
+        else:
+            runs.append([y, y])
+    xs = [x for y in range(top, y1) for x in range(2, w) if hit(x, y)]
+    box = (min(xs), max(xs)) if xs else None
+    if index is None:
+        if runs:
+            return [f"{name}: 没有光标行，列表区却画了选中底色 {[(a, b) for a, b in runs]}——底色漏进了这一档"]
+        print(f"  {name:11s} 无光标 → 无选中底色")
+        return []
+    want = (top + index * row_h, top + (index + 1) * row_h - 1)
+    fails = []
+    if [(a, b) for a, b in runs] != [want]:
+        fails.append(f"{name}: 选中底色量到 {[(a, b) for a, b in runs]}，应是 [{want}]（第 {index} 格）")
+    elif box[0] > LEFT_PAD or box[1] < w - 2:
+        fails.append(f"{name}: 选中底色只铺到 x={box[0]}..{box[1]}（面板宽 {w}，左边距 {LEFT_PAD}）——"
+                     "没铺满整行，这一行看起来像被截短了")
+    else:
+        print(f"  {name:11s} 选中底色 y={want[0]}..{want[1]} 整行铺满 x={box[0]}..{box[1]}（面板宽 {w}）")
+    return fails
+
+
+def compare_readout(pa, pb):
+    """两张屏的底栏左侧读数：数变了那句得跟着变（筛选态不许只改数据）。"""
+    fails = []
+    reads = {}
+    for tag, p in [("chips_on", pa), ("text_only", pb)]:
+        px, w, h, bg = load(p)
+        cls = [c for c in xclusters(px, w, h - FOOTER_H + 1, h - 1, bg) if c[0] < FOOTER_LEFT_ZONE_END]
+        if not cls:
+            fails.append(f"{tag}: 底栏左侧没有读数（那句「N 条」没画出来）")
+            continue
+        if cls[0][0] > LEFT_PAD + LEFT_TOL:
+            fails.append(f"{tag}: 底栏读数从 x={cls[0][0]} 起，没贴左边距 {LEFT_PAD}±{LEFT_TOL}")
+        reads[tag] = (px, w, h, bg, cls[0][0], cls[-1][1])
+    if len(reads) != 2:
+        return fails
+    _, wa, ha, _, a0, a1 = reads["chips_on"]
+    _, _, _, _, b0, b1 = reads["text_only"]
+    if b1 - a1 < 30:
+        fails.append(f"筛选后那句读数只从 x={a1} 长到 x={b1}（{b1 - a1}px），"
+                     "看不出「剩几条 / 共几条 · 筛选：哪一类」被写进了底栏")
+    px_a, w_a, h_a, bg_a, _, _ = reads["chips_on"]
+    px_b, _, _, _, _, _ = reads["text_only"]
+    diff = sum(1 for y in range(h_a - FOOTER_H + 1, h_a - 1)
+               for x in range(0, FOOTER_LEFT_ZONE_END) if px_a[x, y] != px_b[x, y])
+    if diff < 40:
+        fails.append(f"两张屏底栏左侧只有 {diff} 个像素不同——筛选态的读数根本没换字")
+    print(f"  底栏读数    全量 x={a0}..{a1} → 筛选后 x={b0}..{b1}  左侧像素差 {diff}")
+    return fails
+
+
+def measure_search(name, path, want):
+    """搜索态：列表只剩命中的那一行，但行不能换位置、左边距不能变。"""
+    px, w, h, bg = load(path)
+    ls = [s for s in bands(px, w, h, bg, LIST_TOP_MEASURED, h - FOOTER_H, 0, w) if s[1] - s[0] >= 6]
+    if len(ls) != want:
+        return [f"{name}: 搜索态列表里有 {len(ls)} 行，夹具里那个词只该命中 {want} 行"]
+    a, b, x0, x1 = ls[0]
+    fails = []
+    if abs(x0 - LEFT_PAD) > LEFT_TOL:
+        fails.append(f"{name}: 命中行从 x={x0} 才开始（左边距应是 {LEFT_PAD}±{LEFT_TOL}）")
+    if (a - LIST_TOP_MEASURED) // 26 != 0:
+        fails.append(f"{name}: 命中行画在 y={a}，比列表起点低了 {(a - LIST_TOP_MEASURED) // 26} 个槽位——搜索后没回到顶部")
+    print(f"  {name:11s} 命中 {len(ls)} 行  首行 y={a}..{b} x={x0}..{x1}")
+    return fails
+
+
+# --- 行尾那几面小旗子（📌 置顶 / ➕ 进序列 / ✔ 已粘贴），marks_on 那一档 ---
+# 左右边缘是实拍：行右边距 468，三面旗 423..465（43px）、两面 439..464（26px）、
+# 一面 456..465（10px）。±3 的容差留给人眼看不出的字形留白。
+FLAG_ROWS = {0: (423, 465, 3), 3: (439, 464, 2), 6: (456, 465, 1)}
+FLAG_TOL = 3
+# 这几行一面旗都没有（row4 是按容量填满的那行，不参与反例）：右边那一截必须空着。
+NO_FLAG_ROWS = (1, 2, 5, 7, 8)
+NO_FLAG_INK_X = 440
+TEXT_VS_FLAG_GAP = 8
+# 进序列那一行整行的底色（Theme.seq 实拍）。它和 chips 的下划线一样都套着 animate，
+# 但这一条在无头快照里是**画出来的**——所以「动画属性量不到」不能凭传说，得一条一条量。
+SEQ_RGB = (58, 51, 23)
+SEQ_TOL = 10
+# 底色只能在**保证是底**的地方采：正文密排的长 URL 行，x=200 那颗像素是字的抗锯齿边
+# （实拍 (136,132,115)）。所以采两处：行左边距里 x=4（整行底色铺到 x=2 以外，
+# row_sel 那一档量过），和「正文末字 → 第一面旗」这段空档的正中。
+SEQ_PAD_X, SEQ_GAP_MIN = 4, 20
+# 长 URL 行（default 第 3 行）和中文行（第 4 行）的墨迹右边缘，按**内容列宽的比例**要求：
+# 按 16px 估字宽时只画到 282 / 327（占列宽 62% / 69%），按量出来的 1em=12px 之后是
+# 365 / 429（80% / 94%）。ASCII 一律按 0.55em 估、URL 实测 5.5px，所以纯 ASCII 行
+# 天生比中文行留得多一截；下限取 78% 是「宁可早半个字打省略号，也不许空一大截」那条
+# 取舍的底线，再低就说明字宽估算漂回 16px 那一侧了。
+ROW_FILL_MIN = {3: 0.78, 4: 0.90}
+ROW_BOX_PX = 480 - 24  # label_box(1, 480, …) 在默认档的内容列宽
+
+
+def row_segments(rgb, i, row_h=26, top=LIST_TOP_MEASURED, x1_off=11):
+    """第 i 行的墨迹段（每段 [左, 右]）：底色按行取，序列行的整行底色不参与。"""
+    px, w = rgb.load(), rgb.size[0]
+    lum = lambda p: 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]  # noqa: E731
+    y0, y1 = top + i * row_h, top + (i + 1) * row_h
+    fill = lum(px[5, y0 + row_h // 2])
+    cols = sorted({x for x in range(LEFT_PAD, w - x1_off) for y in range(y0, y1)
+                   if abs(lum(px[x, y]) - fill) > 40})
+    segs = []
+    for x in cols:
+        if segs and x - segs[-1][1] <= 10:
+            segs[-1][1] = x
+        else:
+            segs.append([x, x])
+    return segs
+
+
+def measure_flags(name, path):
+    """行尾旗子：该挂几面挂几面、没挂的一枚都不许多，正文不许压上来。"""
+    rgb = Image.open(path).convert("RGB")
+    px = rgb.load()
+    fails = []
+    for i, (lo, hi, n) in FLAG_ROWS.items():
+        segs = row_segments(rgb, i)
+        if not segs:
+            fails.append(f"{name}: 第 {i} 行一个字都没有，{n} 面旗无从谈起")
+            continue
+        got = segs[-1]
+        if abs(got[0] - lo) > FLAG_TOL or abs(got[1] - hi) > FLAG_TOL:
+            fails.append(f"{name}: 第 {i} 行挂 {n} 面旗，墨迹应在 x={lo}..{hi}±{FLAG_TOL}，"
+                         f"实拍 {got[0]}..{got[1]}——少一截就是某面旗的字形画不出来（➕ 换成 ✚ 就是这样）")
+        elif len(segs) < 2:
+            fails.append(f"{name}: 第 {i} 行只有旗子没有正文？段 = {segs}")
+        else:
+            gap = got[0] - segs[-2][1]
+            if gap < TEXT_VS_FLAG_GAP:
+                fails.append(f"{name}: 第 {i} 行正文末字离第一面旗只有 {gap}px（≥{TEXT_VS_FLAG_GAP}）——压上了")
+            print(f"  {name:11s} 第 {i} 行 {n} 面旗 x={got[0]}..{got[1]}  正文让到 x={segs[-2][1]}  间隔 {gap}px")
+        if i in (0, 3):  # 这两行进了解列，整行该是 Theme.seq 底色
+            y = LIST_TOP_MEASURED + i * 26 + 13
+            pts = [SEQ_PAD_X]
+            gap = got[0] - segs[-2][1] if len(segs) >= 2 else 0
+            if gap >= SEQ_GAP_MIN:
+                pts.append((segs[-2][1] + got[0]) // 2)
+            for x in pts:
+                c = px[x, y]
+                if not all(abs(c[k] - SEQ_RGB[k]) < SEQ_TOL for k in range(3)):
+                    fails.append(f"{name}: 第 {i} 行进了解列，x={x} 那颗底色却是 {c}，应是 {SEQ_RGB}")
+    w = rgb.size[0]
+    for i in NO_FLAG_ROWS:
+        segs = row_segments(rgb, i)
+        if segs and segs[-1][1] >= NO_FLAG_INK_X:
+            fails.append(f"{name}: 第 {i} 行没挂旗，墨迹却画到 x={segs[-1][1]}（≥{NO_FLAG_INK_X}）——多画了旗子")
+    return fails
+
+
+def measure_row_fill(name, path):
+    """按容量填满的那两行：省略号得真的贴近行尾，不许右边空一大截。"""
+    rgb = Image.open(path).convert("RGB")
+    fails = []
+    for i, ratio in sorted(ROW_FILL_MIN.items()):
+        segs = row_segments(rgb, i)
+        if not segs:
+            fails.append(f"{name}: 第 {i} 行没有墨迹")
+            continue
+        got = segs[-1][1]
+        want = round(ratio * ROW_BOX_PX)
+        if got - LEFT_PAD < want:
+            fails.append(f"{name}: 第 {i} 行的字只画到 x={got}（正文宽 {got - LEFT_PAD}px），"
+                         f"该到 ≥{want}px（内容列 {ROW_BOX_PX}px 的 {ratio:.0%}）——"
+                         "字宽又按 16px 估了（实测 1em=12px），右边白空一截")
+        print(f"  {name:11s} 第 {i} 行填满到 x={got}（正文 {got - LEFT_PAD}px，下限 {want}px = {ratio:.0%}）")
+    return fails
+
+
 def main():
     d = sys.argv[1]
-    # (档名, 文件, 有行尾列, 有缩略图, 列表下边界, 核不核行距, 扫描起点, 期望左边距)
+    # (档名, 文件, 有行尾列, 有缩略图, 列表下边界, 核不核行距, 扫描起点, 期望左边距, 主题, 列表起点)
     # multi_on 的列表下边界收到 296：再往下就是那条动作栏，混进来会被当成一行。
+    # chips_on 的扫描起点取 100 = 导航线 99 + 1：两行 chips 的文字（x=26/32 起、
+    # 间距 24/28）混进来会被当成列表行，行距和左边距两条断言都会跟着假红。
+    # row_sel 从 x=4 起扫：光标行整格是选中底色，x=0..1 那道竖条会把最左墨列钉在 0。
+    # 该行同时被 skip_solid 当成实心行跳过（底色与面板底差 73，比字还均匀），行距断言
+    # 因此会量出一个 52px 的空槽——这一档的槽位算术交给 measure_stripe 精确核。
     shots = [
-        ("default", "default.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD),
-        ("rail_on", "rail_on.png", True, False, LIST_BOTTOM, True, 0, LEFT_PAD),
-        ("img_on", "img_on.png", False, True, LIST_BOTTOM, True, LABEL_X0, LEFT_PAD),
-        ("preview_on", "preview_on.png", False, False, LIST_BOTTOM_PREVIEW, True, 0, LEFT_PAD),
-        ("lines3", "lines3.png", False, False, LIST_BOTTOM, False, 0, LEFT_PAD),
-        ("multi_on", "multi_on.png", False, False, LIST_BOTTOM_MULTI, True, MULTI_SCAN_X0, MULTI_TEXT_X),
-        ("narrow", "narrow.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD),
+        ("default", "default.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        ("rail_on", "rail_on.png", True, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        ("img_on", "img_on.png", False, True, LIST_BOTTOM, True, LABEL_X0, LEFT_PAD, "dark", LIST_TOP),
+        ("preview_on", "preview_on.png", False, False, LIST_BOTTOM_PREVIEW, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        ("lines3", "lines3.png", False, False, LIST_BOTTOM, False, 0, LEFT_PAD, "dark", LIST_TOP),
+        ("multi_on", "multi_on.png", False, False, LIST_BOTTOM_MULTI, True, MULTI_SCAN_X0, MULTI_TEXT_X, "dark", LIST_TOP),
+        ("narrow", "narrow.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        ("skinny", "skinny.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        ("light", "light.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "warm", LIST_TOP),
+        # 0.1.12 补的四档：以前只有「列表满员」的屏有像素证据，光标/筛选/空态全靠脑补。
+        ("chips_on", "chips_on.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", 100),
+        # 真按下一颗筛选 chip：列表从 9 掉到 7，点亮的 chip 换一颗，底栏那句读数跟着换字。
+        ("text_only", "text_only.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", 100),
+        ("row_sel", "row_sel.png", False, False, LIST_BOTTOM, False, 4, LEFT_PAD, "dark", LIST_TOP),
+        # 行尾那几面小旗子：置顶是数据驱动的（每档都画着 📌），另外两面要靠开关，
+        # 所以 marks_on 是 ➕ / ✔ 第一次进画面——它同时是「旗子占多宽」的唯一实测来源。
+        ("marks_on", "marks_on.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
     ]
-    all_fails = []
-    for name, fn, rail, thumb, bottom, pitch, x0, pad in shots:
+    # 这 4 张不进上面那张表：它们各自只被专门的那条断言量（空态/搜索/浮条）。
+    extras = ["empty_hist.png", "no_match.png", "search_on.png", "undo_bar.png"]
+    all_fails, checked = [], 0
+    for name, fn, rail, thumb, bottom, pitch, x0, pad, theme, top in shots:
         p = os.path.join(d, fn)
         if not os.path.exists(p):
             all_fails.append(f"{name}: 缺图 {p}")
             continue
-        all_fails += measure(name, p, rail, thumb, bottom, pitch, x0, pad)
-        all_fails += measure_dividers(name, p)
+        for part in (measure(name, p, rail, thumb, bottom, pitch, x0, pad, top),
+                     measure_dividers(name, p, theme),
+                     measure_footer(name, p)):
+            all_fails += part
+            checked += 1
+    # 光标行那道竖条 + 那一格的选中底色：一个正例（第 3 行 → y=52+3×26），四个反例。
+    for name, index in [("row_sel", 3), ("default", None), ("chips_on", None),
+                        ("text_only", None), ("rail_on", None)]:
+        p = os.path.join(d, name + ".png")
+        if not os.path.exists(p):
+            all_fails.append(f"{name}: 缺图 {p}")
+            continue
+        all_fails += measure_stripe(name, p, index)
+        all_fails += measure_selection(name, p, index)
+        checked += 2
+    # 行尾旗子（正例 + 反例 + 底色）和「填满的那两行不许空一大截」。
+    for name in ("marks_on",):
+        p = os.path.join(d, name + ".png")
+        if not os.path.exists(p):
+            all_fails.append(f"{name}: 缺图 {p}")
+            continue
+        all_fails += measure_flags(name, p)
+        checked += 4
+    p = os.path.join(d, "default.png")
+    if os.path.exists(p):
+        all_fails += measure_row_fill("default", p)
+        checked += 2
+    # 空态两档 + 「两档图标不许共用一颗」
+    bands_by = {}
+    for name, want in [("empty_hist", 3), ("no_match", 2)]:
+        p = os.path.join(d, name + ".png")
+        if not os.path.exists(p):
+            all_fails.append(f"{name}: 缺图 {p}")
+            continue
+        fails, band = measure_hint(name, p, want)
+        all_fails += fails
+        all_fails += measure_footer(name, p)
+        checked += 2
+        if band:
+            bands_by[name] = (p, band)
+    if len(bands_by) == 2:
+        fails, _ = compare_icons(*bands_by["empty_hist"], *bands_by["no_match"])
+        all_fails += fails
+        checked += 1
+    for name, want in [("search_on", 1)]:
+        p = os.path.join(d, name + ".png")
+        if not os.path.exists(p):
+            all_fails.append(f"{name}: 缺图 {p}")
+            continue
+        all_fails += measure_search(name, p, want)
+        all_fails += measure_dividers(name, p, "dark")
+        checked += 2
+    p = os.path.join(d, "chips_on.png")
+    if os.path.exists(p):
+        all_fails += measure_chips(p)
+        checked += 1
+    # 点亮的是哪一颗 chip（按下划线量不了，理由见 measure_chip_active 的 docstring），
+    # 以及按下之后底栏那句读数有没有跟着换字。
+    for name, want in [("chips_on", 0), ("text_only", 1)]:
+        p = os.path.join(d, name + ".png")
+        if not os.path.exists(p):
+            all_fails.append(f"{name}: 缺图 {p}")
+            continue
+        all_fails += measure_chip_active(name, p, want)
+        checked += 1
+    pair = [os.path.join(d, f) for f in ("chips_on.png", "text_only.png")]
+    if all(os.path.exists(p) for p in pair):
+        all_fails += compare_readout(*pair)
+        checked += 1
     # 两条浮条：撤销条额外核那道 2px 竖条
     for name, fn, accent in [("multi_on", "multi_on.png", False), ("undo_bar", "undo_bar.png", True)]:
         p = os.path.join(d, fn)
@@ -244,13 +722,24 @@ def main():
             continue
         all_fails += measure_bar(name, p, accent)
         if name == "undo_bar":
-            all_fails += measure_dividers(name, p)
+            all_fails += measure_dividers(name, p, "dark")
+        checked += 2
+    # 门自己不许空跑：档数少了 = 出图通道或这里的表漂移了。
+    want_pngs = {s[1] for s in shots} | set(extras)
+    stray = sorted(f for f in os.listdir(d)
+                   if f.endswith(".png") and f not in want_pngs)
+    if stray:
+        all_fails.append(f"{d} 里有 {len(stray)} 张图没进这张表：{'、'.join(stray)}——"
+                         "出图通道加了档却没加断言，报出来的图数会骗人")
+    if checked < 60:
+        all_fails.append(f"像素门只跑了 {checked} 组断言，低于下限 60——出图档或这张表被删了")
+    print(f"\n核了 {len(want_pngs)} 张图 / {checked} 组断言")
     if all_fails:
-        print("\nGATE=FAIL")
+        print("GATE=FAIL")
         for f in all_fails:
             print("  - " + f)
         return 1
-    print("\nGATE=PASS")
+    print("GATE=PASS")
     return 0
 
 

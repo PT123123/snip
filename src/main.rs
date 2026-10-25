@@ -124,6 +124,10 @@ slint::slint! {
         // 一次算出来的，.slint 里不再自己拼公式——滚动定位的数学是「下标 × 行高」，
         // 只要这里和 Rust 各写一份公式，两边迟早漂移（漂移的代价是点错行）。
         in-out property <length> row-height: 26px;
+        // 一行显示几行内容（= 设置里的 clip-lines）：单行档的行正文**不许折行**，
+        // 只让 Slint 打省略号。留 word-wrap 的话，容量估算一旦差一颗字，第二行就
+        // 压在下一行的槽位上，行距从 26px 变成 14/19/32px（narrow/skinny 实拍）。
+        in property <int> lines: 1;
         // 列表里有没有图片条目：图片行要装 40×40 缩略图，行高下限只能抬到 44px。
         // 由 Rust 按模型算，和 `row-height` 同一处调用点灌进来。
         in property <bool> has-image: false;
@@ -134,6 +138,9 @@ slint::slint! {
         private property <length> thumb-box: root.has-image ? 40px : 0px;
         // 列表为空时的提示文案（搜索无结果 / 历史为空两种），由 AppWindow 按状态给。
         in property <string> empty-hint: "";
+        // 图标跟着状态走。两张屏以前共用一颗 🗂：搜索无结果那里画一个空文件柜，
+        // 说的是「你还没复制过东西」，可这句话在下面那行字里已经换了主语了。
+        in property <string> empty-icon: "🗂";
         // 多选模式：开着时单击变成「勾选/取消勾选」，双击不再粘贴。
         // 由 Rust 单向灌入（`App.multi` → refresh），这里只读不写。
         in property <bool> multi-mode: false;
@@ -182,7 +189,7 @@ slint::slint! {
                 alignment: center;
                 spacing: 10px;
                 Text {
-                    text: "🗂";
+                    text: root.empty-icon;
                     font-size: 22px;
                     horizontal-alignment: center;
                 }
@@ -322,9 +329,20 @@ slint::slint! {
                             alignment: center;
                             Text {
                                 text: item.label;
+                                // 字号写死，不留给样式默认值：Rust 侧算省略号的 `ROW_LABEL_EM`
+                                // 要吃同一个数（两边由 `row_height_and_label_box_agree_with_slint` 钉住）。
+                                // 「本来就渲染 12px」不是猜的：加上这一行后，四档 PNG 里那些
+                                // **不打省略号**的行（缩略图行、10 个中文的短行…）逐字节没动，
+                                // 只有被省略号管着的行变了——见 docs/APPEARANCE.md 的对照。
+                                font-size: 12px;
                                 vertical-alignment: top;
-                                wrap: word-wrap;
-                                overflow: clip;
+                                // 单行档不许折行：槽位高是按「几个视觉行」算的，一旦
+                                // 这里折出第二行，它就压在下一行身上，行距从 26px 变成
+                                // 14/19/32px（narrow.png、skinny.png 实拍）。Rust 侧的
+                                // 容量已经给省略号留了格，这条只是兜底：估算再不准也只
+                                // 会被 Slint 自己截掉，撑不破行高。多行档反过来必须折。
+                                wrap: root.lines <= 1 ? TextWrap.no-wrap : TextWrap.word-wrap;
+                                overflow: root.lines <= 1 ? TextOverflow.elide : TextOverflow.clip;
                                 color: index == root.current-item ? Palette.selection-foreground : Palette.alternate-foreground;
                             }
                         }
@@ -356,9 +374,13 @@ slint::slint! {
                         }
                         // 状态标记（置顶 / 进序列 / 已粘贴）挪到行尾：以前塞在文字
                         // 最前面，几面小旗子把内容挤掉半截，还让每行起点不齐。
+                        // 「进序列」用的是 ➕（U+2795）不是 ✚（U+271A）：无头出图量出来
+                        // U+271A 在这套字体回退里**一个字都不画**（不是豆腐块，是零宽空白），
+                        // 于是进序列那一行只剩整行底色。同一串里 ✔（U+2714）和 📌 都画得出来，
+                        // 只有 ✚ 是哑的——换字形后实测墨迹 10px 宽，和 ✔ 同量级。
                         if item.pinned || item.in-sequence || item.pasted : Text {
                             text: (item.pinned ? "📌" : "")
-                                + (item.in-sequence ? " ✚" : "")
+                                + (item.in-sequence ? " ➕" : "")
                                 + (item.pasted ? " ✔" : "");
                             font-size: 10px;
                             vertical-alignment: center;
@@ -843,6 +865,7 @@ slint::slint! {
         // 列表行高与「有没有图片」：都由 Rust 按设置和当前模型算好灌进来
         // （`row_height_px` / `has_image_rows`）。
         in property <length> row-height: 26px;
+        in property <int> clip-lines: 1;
         in property <bool> has-image: false;
         // 行尾那一列（时间 · 字数）在不在。关掉时整格不声明，宽度还给内容列——
         // 以前它无条件占 104px，`label_box` 却按「没占」算容量，于是长行折成两行
@@ -931,8 +954,10 @@ slint::slint! {
         // 窗口图标：与 exe 内嵌的 app.ico 同源。任务管理器/资源管理器显示的是
         // PE 资源里的那份，这里控制的是 Slint 侧窗口自己的图标。
         icon: @image-url("../assets/app-icon.png");
-        width: 480px;
-        height: 360px;
+        // 这里以前写着 480×360 的字面量绑定。Slint 里被绑定过的属性不接受外部写入，
+        // 于是 Rust 那句改窗口尺寸的调用只改得到外壳，内容列照旧按 480 排版：
+        // 面板调窄到 316（narrow.png）右侧整条被裁，靠右对齐的底栏读数和版本号
+        // 一起画到窗口外——底栏一个字都不剩。尺寸只有一个来源（apply_window_flags）。
 
         // 右键菜单。PopupWindow 没有 `visible` 属性，只能用 show()/close()。
         // 各动作在菜单组件内部 close() 自己（见 ContextMenu 定义）。
@@ -1246,12 +1271,14 @@ slint::slint! {
                     vertical-stretch: 1;
                     model: root.items;
                     row-height: root.row-height;
+                    lines: root.clip-lines;
                     has-image: root.has-image;
                     has-rail: root.has-rail;
                     multi-mode: root.multi-mode;
                     empty-hint: root.search-text != ""
                         ? "没有匹配的条目，换个词试试"
                         : "剪贴板历史还是空的\n\n去别处复制点内容，再按呼出热键打开这里";
+                    empty-icon: root.search-text != "" ? "🔍" : "🗂";
                     current-item <=> root.selected-index;
                     item-activated(index) => { root.activate(index); }
                     sequence-click(index) => { root.ctrl-click-sequence(index); }
@@ -2312,6 +2339,46 @@ fn kind_matches(e: &Entry, filter: i32) -> bool {
     }
 }
 
+/// 底栏左侧那句读数：整列状态说人话。筛掉/搜掉之后显示「剩的 / 全部」，
+/// 没筛就只报总数；「筛选：全部」是废话，不占屏幕。
+/// 单独抽成函数是因为它以前整句被 `show_meta`（列表行尾那列的开关）罩着，
+/// 默认设置下底栏一个字都不画——那部分现在由 `apply_window_flags` 常驻打开。
+fn status_line(
+    s: &Settings,
+    shown: usize,
+    total: usize,
+    filter: i32,
+    seq_len: usize,
+    mode: bool,
+    marked: usize,
+    pending: usize,
+) -> String {
+    let mut line = if shown == total {
+        format!("{total} 条")
+    } else {
+        format!("{shown} / {total} 条")
+    };
+    if filter != 0 {
+        let kind = match filter {
+            1 => "文本",
+            2 => "图片",
+            3 => "文件",
+            _ => "未知类型",
+        };
+        line.push_str(&format!(" · 筛选：{kind}"));
+    }
+    if s.paste_sequence && seq_len > 0 {
+        line.push_str(&format!(" · 序列 {seq_len} 条（Enter 一次贴完）"));
+    }
+    if mode {
+        line.push_str(&format!(" · 多选已勾 {marked} 条"));
+    }
+    if pending > 0 {
+        line.push_str(&format!(" · 再按一次 Delete 确认删除 {pending} 条"));
+    }
+    line
+}
+
 /// 行尾那一列的短相对时间。「闲置 N 天过期」那套设置文案用的是完整说法
 /// （「N 分钟前」），行里只有 104px，得压到「3分 / 2小时」这种宽度才不挤掉内容列。
 fn human_age_compact(ts: u64, now: u64) -> String {
@@ -2353,10 +2420,23 @@ fn preview_meta(e: &Entry, now: u64) -> String {
     )
 }
 
-/// 行文字的估算字宽：CJK／全角／emoji（UTF-8 里 3 字节以上）按 1em=16px，其余按
-/// 0.55em。这只是容量估算，不是排版——目的只有一个：别把还放得下的内容截掉。
+/// 列表那一行正文的字号（逻辑像素）。`.slint` 里那颗 `Text` 写着同一个数，
+/// `row_height_and_label_box_agree_with_slint` 把两边钉在一起。
+/// 12 不是挑的，是量出来的：`default.png` 上「刚刚复制的一行短文本」10 个中文
+/// 的墨迹宽 120px，一个格子 12.0px（中文是等宽的 1em）。
+const ROW_LABEL_EM: f32 = 12.0;
+
+/// 行文字的估算字宽：CJK／全角／emoji（UTF-8 里 3 字节以上）按 1em，其余按 0.55em。
+/// 这只是容量估算，不是排版——目的只有一个：别把还放得下的内容截掉。
+/// 以前这两个数是按 16px 的 em 写的（16 / 9），可这一行的字其实 12px：
+/// 于是每颗字白估大 1/3，长 URL 那条只画到 x=282 就挂省略号，右边 150px 空着
+/// （`marks_on` 那一档量出来的，见 docs/APPEARANCE.md）。
 fn char_px(c: char) -> f32 {
-    if c.len_utf8() >= 3 { 16.0 } else { 9.0 }
+    if c.len_utf8() >= 3 {
+        ROW_LABEL_EM
+    } else {
+        ROW_LABEL_EM * 0.55
+    }
 }
 
 /// 行尾元数据列要不要占位：等于设置里的 `show_meta`。
@@ -2397,6 +2477,20 @@ fn row_height_px(lines: u32, rail: bool, thumb: bool) -> f32 {
 #[cfg(test)]
 const LIST_VIEWPORT_H: f32 = 282.0;
 
+/// 一行筛选 chips 吃掉的高度：22px 的 chip + 2px 的 padding-top。
+/// `.slint` 里 `if root.show-filter` / `if root.show-tag-filter` 两个 HorizontalLayout
+/// 写的是同一对数字，`chip_rows_shrink_the_viewport` 从源码里把这两份读回来钉住。
+/// 0.1.12 补 chips_on 出图档才量出来：两行 chips 都开时导航区的线从 y=51 掉到 y=99，
+/// 视口只有 234px——「一屏 10 条」那句话在 chips 开着时是不成立的。
+#[cfg(test)]
+const CHIP_ROW_H: f32 = 24.0;
+
+/// 列表视口高：每多一行 chips 就少 24px。
+#[cfg(test)]
+fn list_viewport_h(chip_rows: u32) -> f32 {
+    LIST_VIEWPORT_H - CHIP_ROW_H * chip_rows as f32
+}
+
 /// 行尾「时间 · 字数」列的宽度（逻辑像素）。单一来源：`label_box` 用它算内容列
 /// 容量，`.slint` 的 `RowLayout.rail-w` 拿同一个数摆那一格，
 /// `row_height_and_label_box_agree_with_slint` 钉住两边不打架。
@@ -2408,20 +2502,37 @@ const ROW_RAIL_W: f32 = 104.0;
 /// 不算它，进多选态时长行会以为自己有全宽、折成两行压到下一行上（实拍量出来的）。
 const ROW_CHECK_W: f32 = 27.0;
 
+/// 行尾那几面小旗子（📌 置顶 / ➕ 进序列 / ✔ 已粘贴）占掉的宽度：**每颗旗子 15px，
+/// 外加布局的 9px 间距；没有旗子的行占 0**。
+/// 15 不是估的，是 `marks_on` 那一档量出来的：三面旗的墨迹 x=423..465（43px）、
+/// 两面 439..464（26px）、一面 456..465（10px）——每多一颗加 16~17px，
+/// 取 15 再留一点，宁可让省略号早出现半个字，也不要让文字被行尾的旗子硬切掉。
+/// 以前这里是个不分情况的 `MARKS = 24`：一面旗够用，两面以上就不够，
+/// 而 8/9 没有旗子的行白丢 24px。
+const ROW_MARK_W: f32 = 15.0;
+
+/// 一面旗 / 两面旗 / 三面旗各占多宽：`marks_w(n)`。
+fn marks_w(n: usize) -> f32 {
+    if n == 0 {
+        0.0
+    } else {
+        9.0 + n as f32 * ROW_MARK_W
+    }
+}
+
 /// 一行内容真正能给文字用的「每行宽度 × 行数」。数字来自 `.slint` 里 ClipList
 /// 的同一套布局：行通栏（列表左右 padding 0）、行内左右各 12px、行尾状态标记预留、
 /// 行尾元数据列 `ROW_RAIL_W`、缩略图 `thumb-box`、勾选框 `ROW_CHECK_W`、槽位高 `row_height_px`。
 /// **改了那边的布局必须同步改这里**，否则省略号会出现得过早或过晚
 /// （`row_height_and_label_box_agree_with_slint` 把两边钉在一起）。
-fn label_box(lines: u32, panel_width: u32, rail: bool, thumb: bool, check: bool) -> (f32, usize) {
+fn label_box(lines: u32, panel_width: u32, rail: bool, thumb: bool, check: bool, marks: usize) -> (f32, usize) {
     const ROW_X: f32 = 24.0; // 行内左右各 12px（列表本身通栏，不再缩进）
-    const MARKS: f32 = 24.0; // 行尾 📌 ✚ ✔
 
     let win_w = if panel_width > 0 { panel_width as f32 } else { 480.0 };
     let thumb_w = if thumb { 40.0 } else { 0.0 };
     let rail_w = if rail { ROW_RAIL_W } else { 0.0 };
     let check_w = if check { ROW_CHECK_W } else { 0.0 };
-    let line_px = (win_w - ROW_X - MARKS - thumb_w - rail_w - check_w).max(60.0);
+    let line_px = (win_w - ROW_X - marks_w(marks) - thumb_w - rail_w - check_w).max(60.0);
     // 元数据在行尾同一列，不再吃掉一行可视高度：容量就是「几个视觉行」。
     (line_px, lines.max(1) as usize)
 }
@@ -2443,15 +2554,47 @@ fn push_fit(kept: &mut String, used: &mut f32, rows: &mut usize, line_px: f32, m
     true
 }
 
+/// 按 `line_px` 的格子宽排一遍 `kept`：回（要占几个视觉行，最后一行占了多少像素）。
+/// 和 `push_fit` 用的是同一套折行规则：装不下的字整个挪到下一行，不留半颗。
+fn laid_out(kept: &str, line_px: f32) -> (usize, f32) {
+    let (mut w, mut rows) = (0.0f32, 1usize);
+    for c in kept.chars() {
+        let cw = char_px(c);
+        if w + cw > line_px {
+            rows += 1;
+            w = 0.0;
+        }
+        w += cw;
+    }
+    (rows, w)
+}
+
+/// 行文案末尾挂的省略号本身也要占一格：以前贪心填把格子填到 292/292 就收尾，
+/// 再往上「补」一颗 12px 的「…」，整条比格子宽一个字。宽面板那一档看不出来
+/// （填的时候最后一行本来就留了空），窄面板（narrow 316、skinny 200）就露馅：
+/// 单行档被 Slint 折成两行，第二行压在下一行身上，行距从 26px 变成 14/19/32px。
+/// 所以截断之后要倒回去让位，而不是把省略号当免费午餐。
+/// 截断点可能正好落在分隔符中间，半个「 ⏎ 」也在这里一起扫掉。
+fn ellipsize(kept: &mut String, line_px: f32) {
+    while kept.ends_with(' ') || kept.ends_with('⏎') {
+        kept.pop();
+    }
+    let ell = char_px('…');
+    while !kept.is_empty() && laid_out(kept, line_px).1 + ell > line_px {
+        kept.pop();
+    }
+    kept.push('…');
+}
+
 /// 列表行文案：按「这一格放得下多少」贪心填，真放不下才打省略号。
 /// 以前是按 `clip_lines` 数**源文本**的行数，第一行很短的条目（地址、标题、
 /// 代码片段首行）行里空着一大半却已经挂了「…」。
 /// 行与行之间仍用「 ⏎ 」连接，总长上限由行高和面板宽度算出来。
-fn make_label(e: &Entry, lines: u32, panel_width: u32, rail: bool, thumb: bool, check: bool) -> String {
+fn make_label(e: &Entry, lines: u32, panel_width: u32, rail: bool, thumb: bool, check: bool, marks: usize) -> String {
     if e.is_image {
         return e.text.clone();
     }
-    let (line_px, max_rows) = label_box(lines, panel_width, rail, thumb, check);
+    let (line_px, max_rows) = label_box(lines, panel_width, rail, thumb, check, marks);
     let flat = e.text.replace("\r\n", "\n").replace('\r', "\n");
     let mut kept = String::new();
     let (mut used, mut rows, mut cut, mut first) = (0.0f32, 1usize, false, true);
@@ -2467,11 +2610,7 @@ fn make_label(e: &Entry, lines: u32, panel_width: u32, rail: bool, thumb: bool, 
         }
     }
     if cut {
-        // 截断点可能正好落在分隔符中间，把半个「 ⏎ 」扫掉再挂省略号。
-        while kept.ends_with(' ') || kept.ends_with('⏎') {
-            kept.pop();
-        }
-        kept.push('…');
+        ellipsize(&mut kept, line_px);
     }
     kept
 }
@@ -2540,6 +2679,10 @@ fn render(
             String::new()
         };
         let id = e.id;
+        // 这一行挂几面旗子：内容列的容量要按它扣，扣少了就会被旗子硬切（`marks_w`）。
+        let pasted = s.show_paste_mark && e.paste_count > 0;
+        let in_seq = seq.contains(&id);
+        let flags = [e.pinned, pasted, in_seq].iter().filter(|b| **b).count();
         rows.push((
             ClipEntry {
                 kind: if e.is_image {
@@ -2549,13 +2692,13 @@ fn render(
                 } else {
                     0
                 },
-                label: make_label(&e, s.clip_lines, s.panel_width, rail, thumb_px, multi).as_str().into(),
+                label: make_label(&e, s.clip_lines, s.panel_width, rail, thumb_px, multi, flags).as_str().into(),
                 thumb,
                 pinned: e.pinned,
                 marked: marked.contains(&id),
                 meta: meta.as_str().into(),
-                pasted: s.show_paste_mark && e.paste_count > 0,
-                in_sequence: seq.contains(&id),
+                pasted,
+                in_sequence: in_seq,
             },
             id,
         ));
@@ -2570,8 +2713,12 @@ fn apply_window_flags(win: &AppWindow, s: &Settings) {
     win.set_keep_on_top(s.always_on_top);
     win.set_show_filter(s.type_filter);
     win.set_show_preview(s.preview_pane);
-    win.set_show_status(s.show_meta);
+    // 底栏读数常驻：它说的是「筛掉/勾掉之后还剩几条」这类整列状态，不属于「行尾那一列」
+    // 那颗开关（`show_meta` 只管列表行尾的时间和字数，见 `refresh` 里那句读数的注释）。
+    win.set_show_status(true);
     win.set_row_height(row_height_px(s.clip_lines, rail_shown(s), has_image_rows(s)).into());
+    // 单行/多行决定行正文许不许折行（见 ClipList.lines），所以这个数也得灌下去。
+    win.set_clip_lines(s.clip_lines as i32);
     win.set_has_image(has_image_rows(s));
     win.set_has_rail(rail_shown(s));
     win.set_can_sequence(s.paste_sequence);
@@ -2588,15 +2735,14 @@ fn apply_window_flags(win: &AppWindow, s: &Settings) {
                 .collect::<Vec<_>>(),
         )),
     );
-    if s.panel_width > 0 && s.panel_height > 0 {
-        // 面板尺寸是 Window 的内建属性，被字面量绑定过就没有 setter，
-        // 走 slint::Window 的 set_size（逻辑像素）。
-        win.window()
-            .set_size(slint::LogicalSize::new(
-                s.panel_width as f32,
-                s.panel_height as f32,
-            ));
-    }
+    // 面板尺寸的唯一写入点。界面上不许再有 480×360 那种字面量绑定：
+    // 被绑定过的属性不吃这里的写入（narrow.png 实拍到的是整条底栏没画出来）。
+    let (w, h) = if s.panel_width > 0 && s.panel_height > 0 {
+        (s.panel_width as f32, s.panel_height as f32)
+    } else {
+        (480.0, 360.0)
+    };
+    win.window().set_size(slint::LogicalSize::new(w, h));
 }
 
 /// 分隔符为空时回退到换行：序列粘成一坨比多一个换行更难查。
@@ -3254,6 +3400,7 @@ impl App {
         let marked = self.marked.lock().unwrap().clone();
         let mode = *self.multi.lock().unwrap();
         let (items, new_ids) = render(&self.store, &query, filter, &s, &seq, &tag, &marked, mode);
+        let shown = new_ids.len();
         *self.ids.lock().unwrap() = new_ids;
         let total = self.store.entries().len();
         let pending = self.pending_delete.lock().unwrap().clone();
@@ -3289,25 +3436,12 @@ impl App {
                 .into(),
             );
             self.apply_tab_bar(&w, &s);
-            if s.show_meta {
-                let kind = match filter {
-                    1 => "文本",
-                    2 => "图片",
-                    3 => "文件",
-                    _ => "全部",
-                };
-                let mut line = format!("{} 条 · 筛选：{}", total, kind);
-                if s.paste_sequence && !seq.is_empty() {
-                    line.push_str(&format!(" · 序列 {} 条（Enter 一次贴完）", seq.len()));
-                }
-                if mode {
-                    line.push_str(&format!(" · 多选已勾 {} 条", marked.len()));
-                }
-                if !pending.is_empty() {
-                    line.push_str(&format!(" · 再按一次 Delete 确认删除 {} 条", pending.len()));
-                }
-                w.set_status_line(line.as_str().into());
-            }
+            // 底栏那句读数以前写在 `if s.show_meta` 里：设置页上那颗叫「行尾显示时间与字数」，
+            // 说的是列表行尾那一列，跟底栏没关系。本机默认它是关的，于是默认装机后
+            // 底栏左侧一个字都没有（chips_on.png 实拍：7 簇、左簇起 x=317 = 只剩右侧的按键提示），
+            // 按下筛选 chip 之后屏幕上没有任何地方说「现在只在看文本」。读数改由内容自己决定。
+            let line = status_line(&s, shown, total, filter, seq.len(), mode, marked.len(), pending.len());
+            w.set_status_line(line.as_str().into());
             // 预览条（正文 + 头部那行来源）跟着整列一起重画，理由见 `remember_cursor`。
             let cursor = *self.cursor.lock().unwrap();
             self.refresh_preview(cursor);
@@ -4194,9 +4328,13 @@ fn snapshot_mode() {
     fill_snapshot_fixture(&store);
 
     let ui = AppWindow::new().unwrap();
+    // 版本号是 main() 在单实例交接之后才灌的，而这条通道排在交接之前就直接 exit——
+    // 不在这儿补一句，底栏右侧那一格永远是空字，「底栏画了什么」的像素断言就会
+    // 一直在量一张真窗口不会出现的屏（0.1.12 出图通道自己踩的，靠版本号没画出来才发现）。
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     let editor = ClipEditor::new().unwrap();
     let settings_win = SettingsWindow::new().unwrap();
-    let app = App {
+    let mut app = App {
         ui: ui.as_weak(),
         store: store.clone(),
         settings: Arc::new(Mutex::new(base.clone())),
@@ -4223,39 +4361,84 @@ fn snapshot_mode() {
     // 每档只改一个开关：改完那一屏和上一屏的差别才是这一档的证据。
     // 注意 `rail_on` 是**开**而不是关——本机实际设置里行尾列是关的，
     // 拿「关掉它」当对照组会跟 default 长得一模一样，等于没拍。
-    let mut shots: Vec<(&str, Settings)> = Vec::new();
-    shots.push(("default", base.clone()));
-    for (name, tweak) in [
-        ("rail_on", Box::new(|s: &mut Settings| s.show_meta = true) as Box<dyn Fn(&mut Settings)>),
+    //
+    // `rows` 是每档自带的期望行数，不是全局 `FIXTURE_ROWS`：后面那三档（历史为空、
+    // 搜索无结果、搜索命中一部分）本来就不是 9 行，共用一个 9 会把一张**画对了的**
+    // 空屏当夹具失败拒掉，而「空屏画得对不对」正是这一轮要拍的东西。
+    // `sel` 那一列是光标行（-1 = 不摆光标）：选中行的 2px 强调竖条落在哪一格，
+    // 只有像素能证——它就是「列表起点 + 下标 × 行高」这套滚动定位的实拍验收。
+    // `kind` 那一列是类型筛选 chips 点在第几颗（0 = 全部，1 文本，2 图片，3 文件）：
+    // 它是运行期状态，不在 Settings 里，和 `sel` 一样必须每档无条件落一次。
+    // (档名, 只改这一个设置, 搜索框里的字, 该有几行, 换空 store, 光标行, 筛选 chip)
+    let specs: Vec<(&str, fn(&mut Settings), &str, usize, bool, i32, i32)> = vec![
+        ("default", |_| {}, "", FIXTURE_ROWS, false, -1, 0),
+        ("rail_on", |s| s.show_meta = true, "", FIXTURE_ROWS, false, -1, 0),
         // 存图开着才会有 40px 缩略图和 44px 行高下限——本机实际设置是关的，
         // 不单独拍一档，这一档版式就永远没有像素证据。
-        ("img_on", Box::new(|s: &mut Settings| s.store_images = true)),
-        ("preview_on", Box::new(|s: &mut Settings| s.preview_pane = true)),
-        ("lines3", Box::new(|s: &mut Settings| s.clip_lines = 3)),
-        ("light", Box::new(|s: &mut Settings| s.theme = "warm".into())),
+        ("img_on", |s| s.store_images = true, "", FIXTURE_ROWS, false, -1, 0),
+        ("preview_on", |s| s.preview_pane = true, "", FIXTURE_ROWS, false, -1, 0),
+        ("lines3", |s| s.clip_lines = 3, "", FIXTURE_ROWS, false, -1, 0),
+        ("light", |s| s.theme = "warm".into(), "", FIXTURE_ROWS, false, -1, 0),
         // 这一档不只是「能力开着」：还要真进多选态、真勾两条，
         // 否则行首的勾选框和那条动作栏都进不了画面。
-        ("multi_on", Box::new(|s: &mut Settings| s.multi_select = true)),
-        ("undo_bar", Box::new(|s: &mut Settings| s.multi_select = true)),
-        (
-            "narrow",
-            Box::new(|s: &mut Settings| {
-                s.panel_width = (s.panel_width as f32 * 0.66) as u32;
-            }),
-        ),
-    ] {
+        ("multi_on", |s| s.multi_select = true, "", FIXTURE_ROWS, false, -1, 0),
+        ("undo_bar", |s| s.multi_select = true, "", FIXTURE_ROWS, false, -1, 0),
+        ("narrow", |s| s.panel_width = (s.panel_width as f32 * 0.66) as u32, "", FIXTURE_ROWS, false, -1, 0),
+        // 再窄一档（200）：narrow 那一档只证明 316 能塞下底栏那两个数，
+        // 这一档证明内容列是真的跟着窗口走，而不是「恰好还够宽」。
+        ("skinny", |s| s.panel_width = 200, "", FIXTURE_ROWS, false, -1, 0),
+        // 贴片行（类型筛选 + 标签筛选）：这两颗开关在本机设置里都是关的，
+        // 于是整个导航区下面那一截从来没有像素证据。它们是一「区」不是两开关，
+        // 所以合在一档里拍——要证的是这一区长什么样，不是哪个开关单独的作用。
+        ("chips_on", |s| {
+            s.type_filter = true;
+            s.tags_enabled = true;
+        }, "", FIXTURE_ROWS, false, -1, 0),
+        // 上一档只拍到「chips 亮在第一颗」。这一档真按下去：图片行和文件行被筛走，
+        // 列表从 9 掉到 7，点亮的那条下划线从「全部」挪到「文本」，底栏那句读数跟着换字。
+        // 三样都是这一档的证据，缺一说明筛选只改了数据没改界面（或反过来）。
+        ("text_only", |s| {
+            s.type_filter = true;
+            s.tags_enabled = true;
+        }, "", 7, false, -1, 1),
+        // 行尾那三面小旗子（📌 置顶 / ✚ 进序列 / ✔ 粘贴过）。置顶是数据、不用开关，
+        // 所以另外两面从来没有进过画面：`show_paste_mark` 和 `paste_sequence`
+        // 在本机设置里都关着。这一档把两颗开关一起开、并把长 URL 那条塞进序列，
+        // 于是同一屏里同时有「一面旗」「两面旗」「没旗」三种行——
+        // 旗子是布局里的固定元素，量它就量得出内容列被咬掉多宽。
+        ("marks_on", |s| {
+            s.show_paste_mark = true;
+            s.paste_sequence = true;
+        }, "", FIXTURE_ROWS, false, -1, 0),
+        // 以下四档是运行期状态，不是设置开关：以前这屏里最常被看到的状态没拍过。
+        ("empty_hist", |_| {}, "", 0, true, -1, 0),
+        ("no_match", |_| {}, "zzz 夹具里没有的词", 0, false, -1, 0),
+        ("search_on", |_| {}, "取证", 1, false, -1, 0),
+        ("row_sel", |_| {}, "", FIXTURE_ROWS, false, 3, 0),
+    ];
+
+    // 「历史为空」那一档要的是**真的空 store**，不是把上面那颗清空：图片行的缩略图
+    // 已经进了 THUMBS 缓存，清完再填会拍出一张半空半图的屏。
+    let bare = Arc::new(Store::new(dir.join("empty-hist"), policy_of(&base)));
+    for (name, tweak, query, want_rows, use_bare, sel, kind) in specs {
         let mut s = base.clone();
         tweak(&mut s);
-        shots.push((name, s));
-    }
-
-    for (name, s) in shots {
         *app.settings.lock().unwrap() = s.clone();
+        app.store = if use_bare { bare.clone() } else { store.clone() };
+        *app.query.lock().unwrap() = query.to_string();
+        // 筛选 chip 和光标一样每档无条件落一次：只写「点下去」那一档的话，
+        // 上一档筛掉的类型会漏进下一张屏，那些档的量就全废了。
+        *app.filter.lock().unwrap() = kind;
+        ui.set_filter_kind(kind);
         apply_window_flags(&ui, &s);
         apply_theme_all(&ui, &settings_win, &editor, s.theme_id());
         // 两条浮条（多选栏、撤销退路）是运行期状态，不在 Settings 里，直接摆好。
         *app.multi.lock().unwrap() = name == "multi_on";
         *app.marked.lock().unwrap() = Vec::new();
+        // 序列和上面两样一样每档无条件落一次，只写「开」那一档会让这条 id 漏进后面所有屏。
+        // 2 = 长 URL 行（两面旗），4 = 置顶行（三面旗）：一面旗的对照是 6（已粘贴）。
+        *app.seq.lock().unwrap() =
+            if name == "marks_on" { vec![2u64, 4] } else { Vec::new() };
         *app.undo.lock().unwrap() = (name == "undo_bar").then(|| Undo {
             label: "已删除 2 条 · 点撤销放回".to_string(),
             removed: Vec::new(),
@@ -4263,6 +4446,13 @@ fn snapshot_mode() {
             gen: 0,
         });
         app.refresh();
+        // 空态文案判的是 UI 那一侧的 `root.search-text`，不是 Rust 里的 query 镜像，
+        // 两边不同步就会拍到「有搜索词却显示历史为空」的分支——那是假的。
+        ui.set_search_text(query.into());
+        // 每档都无条件落一次光标行（-1 = 没有光标）：这属性是 in-out，
+        // 只在 `sel >= 0` 时才写的话，光标会从上一档**漏**到下一档里去，
+        // 于是「默认屏」拍出来带一条选中蓝底——单变量这条律不能破在运行期状态上。
+        ui.set_selected_index(sel);
         if name == "multi_on" {
             let two: Vec<u64> = app.ids.lock().unwrap().iter().take(2).copied().collect();
             *app.marked.lock().unwrap() = two;
@@ -4271,12 +4461,13 @@ fn snapshot_mode() {
         // 夹具真进了画面才算证据：设置里带「隐藏命中」正则时，行会少而画面看不出来，
         // 量到的行高就只代表剩下的那几颗。这里直接拒绝出图。
         let shown = app.ids.lock().unwrap().len();
-        if shown != FIXTURE_ROWS {
-            eprintln!("SNAPSHOT_ERROR=夹具只画出 {shown}/{FIXTURE_ROWS} 行（{name}）——本机设置里有匹配到取证文本的正则，量到的行高不作数");
+        if shown != want_rows {
+            eprintln!("SNAPSHOT_ERROR=夹具只画出 {shown}/{want_rows} 行（{name}）——本机设置里有匹配到取证文本的正则，或这一档的期望行数写错了，量到的行高不作数");
             std::process::exit(1);
         }
         // 预览条要有内容，否则拍不到头部那一行「来源 · 时间 · 字数」。
-        app.refresh_preview(0);
+        // 有光标那一档就跟着光标走，和真实点一行的路径一致。
+        app.refresh_preview(if sel >= 0 { sel } else { 0 });
         let buf = match ui.window().take_snapshot() {
             Ok(v) => v,
             Err(e) => {
@@ -4295,14 +4486,20 @@ fn snapshot_mode() {
             std::process::exit(1);
         }
         println!(
-            "SHOT name={name} png={} w={} h={} shown={} row_h={} rail={} preview={}",
+            "SHOT name={name} png={} w={} h={} shown={}/{} sel={} query={} row_h={} rail={} preview={} filter={}",
             path.display(),
             buf.width(),
             buf.height(),
             shown,
+            want_rows,
+            sel,
+            query,
             row_height_px(s.clip_lines, rail_shown(&s), has_image_rows(&s)),
             rail_shown(&s),
             s.preview_pane,
+            // 从界面那一侧读回来，不吃 Rust 里那份 kind：写进去没生效（属性被字面量
+            // 绑定罩住）时，这一列会显示 0，而数据那列 shown 已经筛过了——两边一对就露。
+            ui.get_filter_kind(),
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -4343,10 +4540,20 @@ fn fill_snapshot_fixture(store: &Store) {
     r.tags = vec!["取证".to_string()];
     r.note = "取证夹具的附注".to_string();
     rows.push(r);
-    rows.push(row(2, "https://example.com/a-much-longer-path-that-will-not-fit-in-one-row-of-the-panel-and-has-to-be-elided-somewhere-in-the-middle", "chrome", 60 * 30));
+    // 这一颗是夹具里「必定打省略号」的长行。顺手给它挂上粘贴次数：`marks_on` 那一档
+    // 它会同时带 ✔（粘贴过）和 ✚（进序列）两面旗子。旗子是布局里的真实元素、要从
+    // 内容列嘴里咬走宽度，而 Rust 算省略号吃的是另一份预留量——两边对不上，
+    // 就在这一行的行尾露出硬切，所以挑它当探针。其它档里 `show_paste_mark` 关着，
+    // 这个次数一个字都不画。
+    let mut r = row(2, "https://example.com/a-much-longer-path-that-will-not-fit-in-one-row-of-the-panel-and-has-to-be-elided-somewhere-in-the-middle", "chrome", 60 * 30);
+    r.paste_count = 2;
+    rows.push(r);
     rows.push(row(3, "项目周报：这一行故意写满中文，用来量 26px 行高里 0.78rem 的中文字形会不会被上下切掉", "WeChat", 60 * 120));
     let mut r = row(4, "第一条被置顶，看它在中段会不会被排序挪走\n第二行\n第三行", "notepad", 60 * 5);
     r.pinned = true;
+    // 三面旗子凑齐在这一行（置顶 + 进序列 + 已粘贴）：`marks_on` 那一档要一次量出
+    // 「一面旗 / 两面旗 / 三面旗」各占多宽，Rust 侧给内容列预留的数才有依据。
+    r.paste_count = 3;
     rows.push(r);
     // 空来源：预览头部那一行该说「未知来源」。
     rows.push(row(5, "这条的来源留空，用来量预览头部的缺省文案", "", 60 * 60 * 26));
@@ -5326,15 +5533,15 @@ mod tests {
     /// 短的多行内容：一行装得下就整条显示完，不再因为「源文本有好几行」挂省略号。
     #[test]
     fn short_multiline_label_fills_the_row_instead_of_eliding() {
-        assert_eq!(make_label(&entry("one\nline"), 1, 480, false, false, false), "one ⏎ line");
-        assert_eq!(make_label(&entry("one"), 1, 480, false, false, false), "one");
+        assert_eq!(make_label(&entry("one\nline"), 1, 480, false, false, false, 0), "one ⏎ line");
+        assert_eq!(make_label(&entry("one"), 1, 480, false, false, false, 0), "one");
     }
 
     /// 省略号只在「按这一格容量真的放不下」时出现，而且长度远小于原来的 200 字死上限。
     #[test]
     fn long_text_is_truncated_by_row_capacity() {
         let long = entry(&"x".repeat(300));
-        let l = make_label(&long, 1, 480, false, false, false);
+        let l = make_label(&long, 1, 480, false, false, false, 0);
         assert!(l.ends_with('…'));
         assert!(l.chars().count() < 120, "容量截断不该留到 {} 字", l.chars().count());
         assert!(!l.contains('⏎'));
@@ -5344,7 +5551,7 @@ mod tests {
     #[test]
     fn wide_chars_cost_more_room() {
         let zh = entry(&"汉".repeat(60));
-        let l = make_label(&zh, 1, 480, false, false, false);
+        let l = make_label(&zh, 1, 480, false, false, false, 0);
         assert!(l.ends_with('…'));
         assert!(l.chars().count() <= 55, "汉字每行约 26 字，两行封顶");
     }
@@ -5352,24 +5559,24 @@ mod tests {
     #[test]
     fn multi_line_label_keeps_the_first_n_rows() {
         let e = entry("a\nb\nc\nd");
-        assert_eq!(make_label(&e, 3, 480, false, false, false), "a ⏎ b ⏎ c ⏎ d");
+        assert_eq!(make_label(&e, 3, 480, false, false, false, 0), "a ⏎ b ⏎ c ⏎ d");
         // 面板拉窄到 120px：容量只剩几十像素，第 2 行就放不下要标出来。
-        assert_eq!(make_label(&e, 1, 120, true, false, false).chars().last(), Some('…'));
+        assert_eq!(make_label(&e, 1, 120, true, false, false, 0).chars().last(), Some('…'));
     }
 
     /// 行尾那一列（rail）吃的是**宽度**，不再是高度：`clip_lines` 说几行就几行。
     /// 这一条替掉了旧的「meta 占一行可视高度」——那件事正是行高钉死 56px 的来处。
     #[test]
     fn rail_costs_width_not_height() {
-        assert_eq!(label_box(1, 480, false, false, false).1, 1);
-        assert_eq!(label_box(4, 480, true, false, false).1, 4);
+        assert_eq!(label_box(1, 480, false, false, false, 0).1, 1);
+        assert_eq!(label_box(4, 480, true, false, false, 0).1, 4);
         // 关掉列 = 内容拿回那 104px；图片行还要再让出 40px 缩略图。
-        let plain = label_box(1, 480, false, false, false).0;
-        assert_eq!(label_box(1, 480, true, false, false).0, plain - 104.0);
-        assert_eq!(label_box(1, 480, false, true, false).0, plain - 40.0);
+        let plain = label_box(1, 480, false, false, false, 0).0;
+        assert_eq!(label_box(1, 480, true, false, false, 0).0, plain - 104.0);
+        assert_eq!(label_box(1, 480, false, true, false, 0).0, plain - 40.0);
         // 多选态还要再让出勾选框那一格：不给它，长行会在勾选态里折第二行、
         // 压到下一行上面（multi_on.png 实拍）。
-        assert_eq!(label_box(1, 480, false, false, true).0, plain - ROW_CHECK_W);
+        assert_eq!(label_box(1, 480, false, false, true, 0).0, plain - ROW_CHECK_W);
     }
 
     /// 行高只有一份公式（Rust 的 `row_height_px`），`.slint` 那边吃灌进来的值；
@@ -5449,6 +5656,286 @@ mod tests {
         assert_eq!((LIST_VIEWPORT_H / row_height_px(1, true, false)).floor(), 9.0);
         assert_eq!((LIST_VIEWPORT_H / row_height_px(1, false, true)).floor(), 6.0);
         assert_eq!((LIST_VIEWPORT_H / row_height_px(3, true, false)).floor(), 4.0);
+    }
+
+    /// 行尾那几面小旗子（📌 置顶 / ➕ 进序列 / ✔ 已粘贴）：Rust 扣掉的宽度要和界面画出来
+    /// 的宽度是同一个数，而且「进序列」那颗必须是**画得出来**的字形。
+    /// 三条依据全来自 `marks_on` 那一档的实拍（见 docs/APPEARANCE.md）：
+    ///  - U+271A 在这套字体回退里一个字都不画（不是豆腐块，是零宽空白），
+    ///    换成 U+2795 才量出 10px 墨；
+    ///  - 一面 / 两面 / 三面旗分别占 22 / 37 / 54px，而 `label_box` 以前不分情况一律
+    ///    扣 24px：两面旗以上的行会被旗子硬切，没有旗的 8/9 行白丢一截内容；
+    ///  - 行正文实测 1em = 12px（10 个中文宽 120px），以前按 16px 估字宽，
+    ///    省略号早出现三分之一行。
+    #[test]
+    fn row_tail_flags_cost_width_and_render() {
+        let src = include_str!("main.rs");
+        let digits = |s: &str, key: &str| -> f32 {
+            s.split_once(key)
+                .map(|(_, r)| {
+                    r.trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit() || *c == '.')
+                        .collect::<String>()
+                })
+                .and_then(|n| n.parse::<f32>().ok())
+                .unwrap_or_else(|| panic!("{key} 后面读不出数字"))
+        };
+        // 「进序列」那颗旗子的字形：锚点分段拼出来，免得这条门命中自己的字面量。
+        let guard = ["item.in-sequence ?", " \" ", "\u{2795}"].concat();
+        let hits = src.matches(guard.as_str()).count();
+        assert_eq!(
+            hits, 1,
+            "「进序列」的 ➕ 出现 {hits} 处（应为 1）：换回 U+271A 了？那个字形实拍画不出来"
+        );
+        // 行正文的字号：界面写的那个数必须等于 Rust 算字宽吃的 `ROW_LABEL_EM`。
+        let lab = ["text: item.", "label;"].concat();
+        let at = src
+            .find(lab.as_str())
+            .unwrap_or_else(|| panic!("界面里找不到 {lab}：行正文改名了，这条门要同步改"));
+        let em = digits(&src[at..], "font-size: ");
+        assert!(
+            (em - ROW_LABEL_EM).abs() < 0.01,
+            "行正文字号成了两个数：界面里 {em}，Rust 的 ROW_LABEL_EM 里 {ROW_LABEL_EM}"
+        );
+        // 单行档不许折行：容量估算只要差一颗字，第二行就压在下一行的槽位上（窄面板实拍）。
+        // 这条只钉「开关在不在、挂在哪颗 Text 上」，效果由 measure_shots 的行距一致性钉。
+        let wrap = ["wrap: root.lines <= 1 ? TextWrap.", "no-wrap"].concat();
+        let wrap_at = src[at..]
+            .find(wrap.as_str())
+            .unwrap_or_else(|| panic!("界面里找不到 {wrap}：行正文又回到无条件 word-wrap，窄面板会折行压到下一行"));
+        // 它必须挂在行正文这颗 Text 上，不是后面那列元数据的：按先后顺序认，不写死字符数
+        // （中间隔着几行注释是常事，数字一钉就假红）。
+        let meta_at = src[at..]
+            .find(["text: item.", "meta;"].concat().as_str())
+            .expect("找不到行尾元数据那格的 text: item.meta");
+        assert!(
+            wrap_at < meta_at,
+            "wrap 开关挂在行尾元数据那颗 Text 上（{wrap_at} ≥ {meta_at}），行正文还是无条件折行"
+        );
+        // 旗子的字号：每颗扣的宽度要盖得住它，又不能让太多。
+        let mblock = ["if item.pinned || item.in-", "sequence || item.pasted"].concat();
+        let mat = src
+            .find(mblock.as_str())
+            .unwrap_or_else(|| panic!("界面里找不到 {mblock}：旗子那格的判断条件改了，这条门要同步改"));
+        let mark_em = digits(&src[mat..], "font-size: ");
+        assert!(
+            ROW_MARK_W >= mark_em + 2.0,
+            "旗子 {mark_em}px 宽，每颗只扣 {ROW_MARK_W}：两面以上的行会被旗子硬切"
+        );
+        assert!(
+            ROW_MARK_W <= mark_em + 5.0,
+            "旗子 {mark_em}px 宽，每颗却扣 {ROW_MARK_W}：内容列白丢一截"
+        );
+        // 实拍宽度：0/1/2/3 面旗各占多少（含布局那 9px 间距）。宁可多扣 2px，不可少扣。
+        let measured = [0.0f32, 22.0, 37.0, 54.0];
+        for n in 0..4usize {
+            let w = marks_w(n);
+            assert!(
+                w >= measured[n],
+                "{n} 面旗实拍占 {}px，Rust 只扣 {w}：这一行的尾巴会被旗子切掉",
+                measured[n]
+            );
+            assert!(
+                w - measured[n] <= 2.0,
+                "{n} 面旗实拍占 {}px，Rust 却扣 {w}：多让的部分是白丢的内容",
+                measured[n]
+            );
+        }
+        assert_eq!(
+            label_box(1, 480, false, false, false, 0).0,
+            456.0,
+            "没有旗子的行还在白扣旧的那 24px"
+        );
+    }
+
+    /// 扣宽度这件事要真的走到 `render`：同一颗长条目，旗子越多、行里显示的字越少。
+    #[test]
+    fn more_flags_mean_a_shorter_label() {
+        let dir = std::env::temp_dir().join(format!("snip-flags-w-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.clone(), Policy::default());
+        store.add("x".repeat(300), "test");
+        let id = store.entries()[0].id;
+        let mut s = Settings::default();
+        s.show_paste_mark = true;
+        let len = |seq: &[u64]| {
+            render(&store, "", 0, &s, seq, "", &[], false).0[0]
+                .label
+                .as_str()
+                .chars()
+                .count()
+        };
+        let zero = len(&[]);
+        store.mark_pasted(id); // → ✔
+        let one = len(&[]);
+        store.toggle_pin(id); // → 📌 ✔
+        let two = len(&[]);
+        let three = len(&[id]); // → 📌 ✔ ➕
+        assert!(
+            zero > one && one > two && two > three,
+            "旗子没扣宽度：{zero} → {one} → {two} → {three}"
+        );
+        // 每颗 15px、一颗 `x` 6.6px → 三面旗该少 6~12 个字。少太多说明扣重了。
+        let drop = zero - three;
+        assert!((6..=12).contains(&drop), "三面旗扣掉了 {drop} 个字，和 45px 对不上");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 省略号自己也要占一格：贪心填把格子填到刚好满、再往上挂一颗「…」，整条就比
+    /// 格子宽一个字。宽面板看不出来，窄面板的单行档会被 Slint 折成两行压到下一行
+    /// 身上（narrow.png / skinny.png 实拍：行距从 26px 变成 14/19/32px）。
+    /// 这条门把「排一遍不许多占一个视觉行」钉成不变式，不分面板宽、不分几行、不分几面旗。
+    #[test]
+    fn elided_labels_fit_their_box() {
+        let dir = std::env::temp_dir().join(format!("snip-fit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.clone(), Policy::default());
+        for t in [
+            "https://example.com/a-much-longer-path-that-keeps-going-and-going-2026-10-25-final.zip",
+            "项目周报：这一行故意写满中文，用来量 26px 行高里的容量上限，多写一点才看得出省略号让没让位",
+            "第一行短\n第二行很长很长很长很长很长很长很长很长很长很长很长很长很长很长",
+            "刚刚复制的一行短文本",
+            "emoji 混在中文里也按 1em 估 🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉",
+        ] {
+            store.add(t.to_string(), "test");
+        }
+        let entries = store.entries();
+        let mut cut = 0;
+        for e in &entries {
+            for &w in &[200u32, 240, 316, 480, 800] {
+                for &lines in &[1u32, 2, 3] {
+                    for marks in 0..4usize {
+                        let (line_px, max_rows) = label_box(lines, w, false, false, false, marks);
+                        let label = make_label(e, lines, w, false, false, false, marks);
+                        let (rows, _) = laid_out(&label, line_px);
+                        assert!(
+                            rows <= max_rows,
+                            "「{}」在宽 {w}／{lines} 行／{marks} 旗：排出来要占 {rows} 个视觉行，\
+                             槽位只有 {max_rows} 行——多出来的那一行会压在下一行身上（末尾 {label}）",
+                            e.text.chars().take(12).collect::<String>()
+                        );
+                        if label.ends_with('…') {
+                            cut += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cut > 0, "一组都没截断，这条门是空跑的");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 面板尺寸只有一个写入点：`apply_window_flags` 里那一次改尺寸。
+    /// 钉两条：界面上不许再出现通栏尺寸的字面量绑定（Slint 里被绑定过的属性不吃外部
+    /// 写入，「面板宽度」这项设置只会改到窗口外壳），也不许有第二处改尺寸的地方。
+    /// 0.1.12 补 narrow 出图档时实拍到的：面板调窄到底栏整条一个字都没画出来。
+    #[test]
+    fn panel_size_has_one_source() {
+        let src = include_str!("main.rs");
+        for lit in [
+            ["\n        width: 480", "px;"].concat(),
+            ["\n        height: 360", "px;"].concat(),
+        ] {
+            assert!(
+                !src.contains(lit.as_str()),
+                "界面上又写了通栏尺寸的字面量绑定「{lit}」：那种绑定不吃外部写入，面板尺寸设置只改得到窗口外壳"
+            );
+        }
+        let setter = ["set_size(slint::Logical", "Size::new"].concat();
+        let n = src.matches(setter.as_str()).count();
+        assert_eq!(n, 1, "改窗口尺寸的地方有 {n} 处，应是 apply_window_flags 里那 1 处");
+    }
+
+    /// 底栏那句读数：默认设置（行尾列关着）也必须说话，筛选态要说清「剩几条 / 共几条」。
+    /// `text_only` 出图档量的就是这一句的字形换了没有；像素那边只能看出「不一样」，
+    /// 具体是哪一个数变了靠这条门钉。
+    #[test]
+    fn footer_readout_survives_the_rail_switch() {
+        let s = Settings::default();
+        assert!(!s.show_meta, "本机默认关着行尾列——底栏读数以前正是被这颗开关一起关掉的");
+        assert_eq!(status_line(&s, 9, 9, 0, 0, false, 0, 0), "9 条");
+        assert_eq!(status_line(&s, 7, 9, 1, 0, false, 0, 0), "7 / 9 条 · 筛选：文本");
+        assert_eq!(status_line(&s, 1, 9, 3, 0, false, 0, 0), "1 / 9 条 · 筛选：文件");
+        assert_eq!(status_line(&s, 0, 9, 2, 0, false, 0, 0), "0 / 9 条 · 筛选：图片");
+        let mut seq = Settings::default();
+        seq.paste_sequence = true;
+        assert_eq!(
+            status_line(&seq, 9, 9, 0, 2, true, 3, 1),
+            "9 条 · 序列 2 条（Enter 一次贴完） · 多选已勾 3 条 · 再按一次 Delete 确认删除 1 条"
+        );
+    }
+
+    /// 底栏读数的可见性不许再跟「行尾显示时间与字数」那颗开关绑：钉源码。
+    /// 那颗开关说的是列表行尾那一列，0.1.12 之前它顺手把整句读数也关了，
+    /// 于是默认装机的底栏只剩右侧按键提示（chips_on.png：左簇起 x=317）。
+    #[test]
+    fn footer_visibility_is_not_the_rail_switch() {
+        let src = include_str!("main.rs");
+        let banned = ["set_show_status(s.", "show_meta)"].concat();
+        assert!(
+            !src.contains(banned.as_str()),
+            "底栏可见性又被绑回行尾列开关了（{banned}）：那颗开关只管列表行尾那一列"
+        );
+        let n = src.matches(["set_show_status(", "true)"].concat().as_str()).count();
+        assert_eq!(n, 1, "底栏可见性写了 {n} 处，应只有 apply_window_flags 里常驻那 1 处");
+        // needle 拆两段拼：不然这条门自己的源码就算进 matches 的数了。
+        let writes = ["w.set_status", "_line("].concat();
+        assert_eq!(
+            src.matches(writes.as_str()).count(),
+            1,
+            "底栏那句读数被写了两遍，两处会各自漂移"
+        );
+    }
+
+    /// chips 每开一行把列表视口压矮 24px。
+    /// 24px 这个数从 `.slint` 里读回来（chip 高 22 + padding-top 2），两份来源钉死；
+    /// 视口 282 / 234 是 chips_on.png 与 default.png 实拍量出来的导航区下线位置
+    /// （y=51 / y=99）推出来的。docs 里「一屏 10 条」那句只在不筛 chips 时成立。
+    #[test]
+    fn chip_rows_shrink_the_viewport() {
+        let src = include_str!("main.rs");
+        let number_after = |key: &str, from: usize| -> f32 {
+            let at = src[from..]
+                .find(key)
+                .unwrap_or_else(|| panic!("界面里找不到 {key}：chips 行改版了，这条门要同步改"))
+                + from;
+            src[at + key.len()..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect::<String>()
+                .parse::<f32>()
+                .unwrap_or_else(|e| panic!("{key} 后面读不出数字：{e}"))
+        };
+        let mut rows = 0u32;
+        for (what, anchor) in [
+            ("类型筛选", ["if root.show-", "filter : HorizontalLayout"].concat()),
+            ("标签筛选", ["if root.show-tag-", "filter : HorizontalLayout"].concat()),
+        ] {
+            let at = src
+                .find(anchor.as_str())
+                .unwrap_or_else(|| panic!("界面里找不到 {anchor}：{what} chips 那行改名了，这条门要同步改"));
+            let chip_h = number_after("height: ", at);
+            let pad = number_after("padding-top: ", at);
+            assert!(
+                (chip_h + pad - CHIP_ROW_H).abs() < 0.01,
+                "{what} chips 行高成了两个数：.slint 里 {chip_h}+{pad}，Rust 的 CHIP_ROW_H 里 {CHIP_ROW_H}"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, 2, "只认出 {rows} 行 chips：加行时要同步这里的算式");
+
+        assert_eq!(list_viewport_h(0), 282.0, "不开 chips 时视口要和 default.png 量出来的同一个数");
+        assert_eq!(list_viewport_h(2), 234.0, "两行 chips 全开时视口要和 chips_on.png 量出来的同一个数");
+        // 一屏几条：chips 全开时每一档都比不开时少看得到（282→234 省不掉行数，只能少几行）。
+        let both = list_viewport_h(2);
+        assert_eq!((both / row_height_px(1, false, false)).floor(), 9.0, "chips 全开：单行一屏");
+        assert_eq!((both / row_height_px(1, true, false)).floor(), 7.0, "chips 全开：带行尾列一屏");
+        assert_eq!((both / row_height_px(1, false, true)).floor(), 5.0, "chips 全开：带缩略图一屏");
+        assert_eq!((both / row_height_px(3, true, false)).floor(), 3.0, "chips 全开：三行一屏");
     }
 
     /// control：锚点必须只命中 `.slint` 那一行声明，不能被门自己的文案顶替。
@@ -5568,8 +6055,8 @@ mod tests {
         );
         // 两边真的是同一个数：关列时内容拿回 104px，开列时让出 104px。
         assert_eq!(
-            label_box(1, 480, true, false, false).0 + ROW_RAIL_W,
-            label_box(1, 480, false, false, false).0
+            label_box(1, 480, true, false, false, 0).0 + ROW_RAIL_W,
+            label_box(1, 480, false, false, false, 0).0
         );
     }
 
@@ -5621,7 +6108,7 @@ mod tests {
     fn image_label_is_untouched() {
         let mut e = entry("图片 800x600");
         e.is_image = true;
-        assert_eq!(make_label(&e, 1, 480, false, false, false), "图片 800x600");
+        assert_eq!(make_label(&e, 1, 480, false, false, false, 0), "图片 800x600");
     }
 
     #[test]
@@ -5669,7 +6156,7 @@ mod tests {
         let acquire = format!("{}::{}()", "single", "acquire");
         let temp = format!("std::env::{}_dir()", "temp");
         let real_dir = format!("{}_dir(", "data");
-        let guard = format!("{} != {}", "shown", "FIXTURE_ROWS");
+        let guard = format!("{} != {}", "shown", "want_rows");
 
         let complaints = |src: &str| -> Vec<String> {
             let mut bad = Vec::new();

@@ -27,7 +27,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4125](src/main.rs#L4125) `grab_image` |
+| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4258](src/main.rs#L4258) `grab_image` |
 | 记录复制的文件（CF_HDROP） | `store_files` | 捕获 | [src/store.rs:319](src/store.rs#L319) `add_files` |
 | Ignore Duplicates（重复项上移而非新增） | `keep_duplicates` | 捕获 | `src/store.rs` `add()` 的去重分支，受 `Policy::keep_duplicates` 控制 |
 | Ignore Consecutive Duplicates | `keep_back_to_back_duplicates` | 捕获 | 同上，`Policy::keep_back_to_back` |
@@ -35,17 +35,17 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5198](src/main.rs#L5198) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:4954](src/main.rs#L4954) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2150](src/main.rs#L2150) |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5405](src/main.rs#L5405) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5161](src/main.rs#L5161) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2177](src/main.rs#L2177) |
 | 每条目显示来源程序 | `source` 字段 + 预览条头部 | 显示与搜索 | 实测抓到 `source: "chatgpt"`；行内不再显示，入口是底部预览窗格那一行 |
-| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3094](src/main.rs#L3094) `run_on_copy` |
+| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3239](src/main.rs#L3239) `run_on_copy` |
 
 ### 显示与搜索（对应 Ditto 的主窗口）
 
 | Ditto 功能 | snip 开关 | 标签页 | 备注 |
 |---|---|---|---|
-| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2269](src/main.rs#L2269) `Matcher::build`，[src/main.rs:2491](src/main.rs#L2491) `render` 过滤列表 |
-| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:3043](src/main.rs#L3043) |
+| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2296](src/main.rs#L2296) `Matcher::build`，[src/main.rs:2629](src/main.rs#L2629) `render` 过滤列表 |
+| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:3188](src/main.rs#L3188) |
 | 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动；头部一行「来源 · 时间 · 字数」是来源唯一的界面入口 |
 | 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | 行文案按「这一格放得下多少」填，见 [APPEARANCE.md](APPEARANCE.md) |
 | 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | 本轮起 `show_meta` 只管**行尾那一列**（时间 · 字数）；来源不再挤进行内，改在预览条头部那一行 |
@@ -59,7 +59,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Load Clipboard Only（不模拟 Ctrl+V） | `copy_only` | 粘贴 | |
 | SendKeys 逐字符打字出去 | `type_paste` | 粘贴 | 绕过禁用粘贴的窗口 |
 | 粘贴后补发回车 | `send_enter` | 粘贴 | Ditto 的 Quick Paste 送 Enter |
-| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:3009](src/main.rs#L3009) |
+| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:3154](src/main.rs#L3154) |
 | Multi Paste（多条按顺序贴完） | `paste_sequence` + `sequence_separator` | 粘贴 | Ctrl+单击加入，Enter 一次贴完 |
 | Send keys delay | `paste_delay_ms`（默认 60ms） | 粘贴 | |
 | Move To Top On Paste | `move_to_top_on_paste` | 粘贴 | |
@@ -90,6 +90,12 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Select Database（多套历史） | `profile`（`default` 沿用老路径） | 数据 |
 | Portable / Ditto.ini 同级目录 | `portable`（数据进 exe 旁 `snip-data/`） | 数据 |
 | Backup / Restore | `backup-now`（轮转 10 份）、`export-history`、读数据目录里的 `import.json` | 数据 |
+
+`panel_width` / `panel_height` 这一行 0.1.12 之前是**记了但没真生效**的：那两个数只喂给窗口外壳，
+内容列照旧按界面里写死的 480×360 排版，所以把面板调窄只裁掉右边、底栏读数和版本号整条不见。
+无头出图通道拍到（`target/snapshots/narrow.png`，316 宽那一档底栏 0 个簇）才知道。
+现在尺寸只有一个写入点：[src/main.rs](../src/main.rs) 的 `apply_window_flags`，
+界面上再写 `width: 480px` 那种字面量绑定会被 `panel_size_has_one_source` 判红。
 
 ## 明确没做的
 
@@ -235,6 +241,46 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 `.ico` 四档帧与 git 里那份逐帧 md5 全不相同（16/32/64/256 均 changed=True），确认换的是文件不是缓存。
 
 ## 版本
+
+### 0.1.13（2026-10-25 发版）：把没拍过的屏拍下来，量出八处缺陷，其中两处是修上一处才露出来的
+
+无头出图从 9 档加到 **17 档**：光标行、空历史、搜索无结果、类型筛选、两行 chips、200 宽面板、
+多选态、撤销条、行尾旗子——每一档只动一个变量，各自钉一件事。新量的数：`row_sel` 的 2px 竖条
+y=130..155 = 52+3×26、选中底色整行铺满 x=2..479；两行 chips 把导航区的线从 y=51 顶到 y=99、
+视口 282 → **234**（「一屏 10 条」那句话在 chips 开着时不成立）；200 宽面板搜索框 180px、右余量 13px。
+
+八处缺陷：
+
+- **底栏那句读数被别人的开关关了**（用户可达）：`set_show_status(s.show_meta)`，而那颗开关在设置页
+  叫「行尾显示时间与字数」。本机默认关 → 16 档里 14 档的底栏左侧一个字没有，点了类型 chip 之后
+  屏幕上没有任何地方说「现在只在看文本」。读数拆出来常驻，内容由 `status_line()` 决定。
+- **行尾三颗小旗子里有一颗是零宽哑字形**：✚（U+271A）在这套字体回退里一个像素都不画，
+  「这一行进了解列」只剩整行底色。夹进会真渲染的 Text 逐颗量墨迹才换的 ➕（U+2795），
+  现在 📌/➕/✔ 各 10px 墨迹、颗间距 16~17px。
+- **字宽按 16px 的 em 估、实际 1em=12px**：每颗字白估大 1/3，长 URL 行只画到 x=282 就挂省略号，
+  右边空 174px。改成 1em / 0.55em 后同一行 377 / 441（内容列 456 的 80% / 94%），字号写死
+  `font-size: 12px` 并由源码门和 `ROW_LABEL_EM` 钉成同一个数。
+- **旗子占的宽度一律扣 24px**：一面旗够用、三面不够、8/9 没旗的行白丢 24px。改成 `marks_w(n)`
+  = 0/24/39/54，两头卡门（少扣被旗子硬切、多扣的是白丢的内容）。
+- **省略号自己不占格**（修完字宽才炸出来）：贪心填到 292/292 再免费挂一颗 12px 的「…」，
+  窄面板的单行档被 Slint 折成两行压到下一行槽位上，行距 26 → 14/18/19/26/27。
+  `ellipsize()` 倒回去 pop 让位，行正文再配 `wrap: root.lines <= 1 ? no-wrap` + `overflow: elide`
+  做结构兜底（新管道 `ClipList.lines`）。
+- 另外三处是**量像素的脚本自己错**：`CHIP_ROWS` 漏登记新档、多选条带按「70% 不是底色」认到的其实
+  是别的线、序列行底色那根探针在正文变长之后落在字的抗锯齿边上（读出 (136,132,115)）。
+  按「先怀疑自己的验证脚本」改门，不是改代码。
+
+一条被推翻的结论也记在案：上一节写的「凡 `animate` 包着的属性，快照里量到的都是改之前的值」
+不成立——chip 下划线确实停在起始帧，可列表行 `Theme.seq` 底色（同样 120ms `animate background`）
+实拍画得出来。改成「逐条量，落帧就用、没落再换信号」。
+
+测试与门：`cargo test` **98 passed / 0 failed**（91 → +3），`cargo build --release` 零 warning，
+`measure_shots.py` **17 张图 / 70 组断言 GATE=PASS**（空跑下限 60）。control 四份留底：
+0.1.12 版旧图 53 条红、✚ 时代 + 16px 估宽的旧图 6 条红、改了字宽还没给省略号留格的中间构建
+恰好 3 条行距红；源码侧 M4~M8 五个变异逐个咬住，其中 **M7 还抓出我自己写空的一条门**——
+第一版断言「估出来的宽度 ≤ 格子宽」在变异下照样绿，改成数「排一遍要占几个视觉行」才成立。
+数字与踩坑见 [APPEARANCE.md](APPEARANCE.md) 的「把没拍过的状态拍下来」「把筛选态拍下来」
+「行尾那几面小旗子」三节。
 
 ### 0.1.12（2026-10-25 发版）：开了一条无头出图通道，量出三组版式缺陷（九处界面位置）
 
