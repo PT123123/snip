@@ -417,7 +417,7 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 像素缓冲（`SNIP_SNAPSHOT=<目录>`，见下一节），`tools/measure_shots.py` 量 PNG。
 **现在还剩两样东西量不到**：菜单/托盘这类原生弹出物的底色（不走 Slint 渲染，快照里没有），
 以及「好看吗」——像素门只保证边和底不是同色、内容贴不贴边距。
-（live_smoke 最近一次是 `0.1.11`
+（live_smoke 最近一次是 `0.1.12`
 发版这轮跑的，`GATE=PASS`；它会顶掉本机常驻实例，所以排在装机之前——跑完要立刻把新包起起来，
 别让这台机器剩 0 个实例。）
 
@@ -522,14 +522,14 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
   没有富文本/markup 接口，一段文字里高亮子串得手切成多个 `Text`，行高公式和省略号逻辑要跟着重写，
   成本和本轮其余三条不在一个量级。这条留给单独一轮，不硬塞。
 
-## 本轮（无头出图通道：像素量出来的版式缺陷）
+## 本轮（无头出图通道：像素量出来的版式缺陷，0.1.12 已发版装机）
 
 ### 通道怎么用
 
 ```
 SNIP_SNAPSHOT=<目录> target/release/snip.exe   # 九档 PNG 落进 <目录>，每档打印一行 SHOT
 python tools/measure_shots.py <目录>           # 像素门：GATE=PASS / GATE=FAIL + 每条实测值
-python tools/mutate_layout_gates.py            # 两条源码门的 control，六条变异都得让门红
+python tools/mutate_layout_gates.py            # 三条源码门的 control，九条变异都得让门红
 ```
 
 每一条设置都是踩出来的：
@@ -672,5 +672,6 @@ multi_on = `[300, 334]`）。control 是 `target/snapshots-line-centered/`
   DPI 缩放都不是软件渲染器画出来的那一份，`narrow` 档只证明 96% 这个比例不随宽度变。
 - `light` 档出了图但没写断言：所有阈值按深色底的中位亮度算，浅色那套得另起一组数。
 - 菜单、托盘这类原生弹出物不走 Slint 渲染，快照里根本没有它们——那部分还是只能人眼。
-- **本轮没装机、没出包、没 bump 版本**：0.1.11 仍是本机常驻，这三组九处修的是工作树里的代码。
-  真窗口打开来长什么样，还是要人点开面板看一眼；装机/发版要先点头。
+- **已发版（2026-10-25 09:08 装机）**：0.1.12 是这一节九处改动的版本，`C:\workshop\snip-0.1.12\snip.exe`
+  在进程表里就是常驻那一个。但真窗口打开来长什么样，还是要人点开面板看一眼——
+  像素门量的是软件渲染器画进缓冲的夹具屏，不是桌面合成后的那一份。

@@ -236,7 +236,7 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ## 版本
 
-### 工作树（未发版，2026-10-25）：开了一条无头出图通道，量出三组版式缺陷（九处界面位置）
+### 0.1.12（2026-10-25 发版）：开了一条无头出图通道，量出三组版式缺陷（九处界面位置）
 
 0.1.11 那一节末尾写的「像素观感本轮仍然无证据」这一轮还上了。本机不许脚本截屏/点桌面 UI，
 所以让程序自己画：`SNIP_SNAPSHOT=<目录> snip.exe` 用 `Window::take_snapshot()` 把九档画面
@@ -275,8 +275,35 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
   `cargo build --release` 零 warning，`tools/measure_shots.py target/snapshots` = `GATE=PASS`。
   四份留底的 control 目录（0.1.11 版 53 条红 / 只修撤销条 3 条红 / 幽灵列还在 1 条红 /
   分隔线还没写 `y` 的 10 条红），源码侧九条变异 control 全红。
-- **没装机、没出包、没 bump 版本**：0.1.11 仍是本机常驻，这三组九处改的是工作树里的代码。
-  数字与踩坑记录见 [APPEARANCE.md](APPEARANCE.md) 的「无头出图通道」一节。
+- 数字与踩坑记录见 [APPEARANCE.md](APPEARANCE.md) 的「无头出图通道」一节。发版链见下面那一节。
+
+### 0.1.12 发版链（2026-10-25 09:00 起，每一环都从服务端/进程表读回）
+
+- 版本号只有一处：`Cargo.toml` 的 `version` 0.1.11 → 0.1.12（界面和托盘读 `env!("CARGO_PKG_VERSION")`）。
+- 门与产物：`cargo test --release` **91 passed / 0 failed**，`cargo build --release` 零 warning，
+  重出 480×360 夹具后 `measure_shots.py target/snapshots` = **GATE=PASS**（分隔线 `y=[334]`、视口 282px、
+  单行 10 / 开列 9 / 带图 6 / 三行 4）。
+- 出包：09:05:47 落 `target\release\snip.exe` —— **10 163 200 字节**、`Ver=0.1.12.0 Prod=0.1.12.0`、
+  sha256 `5973E373A9D86AA4F6E6E5B5290D8B0265D6F11662ED5154DF1CC11CFD87F075`。
+- 真跑门：`live_smoke.ps1 -NoBlur` → `RESULT pid=92040 panel=3806144 alive=True staysOpen=True
+  closedByHide=True reopens=True history=True wer=0` → **GATE=PASS**、`CLEANED`；跑完 `Get-Process snip`
+  计数 0（临时实例真的清干净了，没留常驻）。
+- 装机：`just deploy-workshop` 拷进 `C:\workshop\snip-0.1.12\`，09:08:09、10 163 200 字节，
+  **sha256 与 target 那份逐字节相同** → 起新 exe 并从进程表回读：PID 27088、
+  `Path=C:\workshop\snip-0.1.12\snip.exe`、Ver 0.1.12.0、WS 24.3MB、`Responding=True`；
+  12 秒后仍是同一个 PID（cpu 0.297s → 0.344s，WS 没涨），`snip_count=1`（交接协议把上一版请下去了）。
+- 历史没丢：`%APPDATA%\snip\history.json` 54 914 字节、**81 条**（与 0.1.11 装机那轮记录的条数一致），
+  mtime 09:08:24 是这次常驻自己写的，不是上一轮的残留。
+- 提交：`2caa539378ff69fc0ddcfa8a0a9cfd977b2d7ef7`，author/committer 都是
+  `PT123123 <31439216+PT123123@users.noreply.github.com>`；push 前四层扫过（工作树 / staged diff /
+  提交说明 / `git log -p --all`）——无邮箱、无 QQ、无 `%USERPROFILE%` 下的本机路径、无 token；
+  `__pycache__/` 这轮补进了 `.gitignore`，两个 `.pyc` 没进包。
+- tag 与 release：`git push origin main` = `802fc9b..2caa539`，附注 tag `v0.1.12` 对象
+  `68e6b89737d98f77009e628b3593f76e6efe4b56`；从服务端读回 `refs/heads/main` = 2caa539、
+  `refs/tags/v0.1.12^{}` = 2caa539（`gh api .../git/tags/68e6b89` 也确认 tag 对象指向这颗 commit）。
+  <https://github.com/PT123123/snip/releases/tag/v0.1.12> 不是草稿，资产 `snip-0.1.12.exe`
+  **size=10163200、digest=sha256:5973e373…f075**——与本机 `target\release\snip.exe`、
+  `C:\workshop\snip-0.1.12\snip.exe`、`target\snip-0.1.12.exe` 四个数是同一个。
 
 ### 0.1.11（2026-10-25 发版）：紧凑行 + 行尾列 + 撤销条自己收
 
