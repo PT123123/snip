@@ -283,6 +283,9 @@ control 把旗子往右挪 8px 时那颗字直接掉出窗口、红在隔壁那�
   起后 PID **91792**、`Path=C:\workshop\snip-0.1.14\snip.exe`、WS 24.6MB、`Responding=True`；
   T+20s 仍是同一个 PID（cpu 0.266s、WS 没涨）、`SNIP_COUNT=1`、WER 命中 **0 行**；
   发版链跑完（约 10 分钟后）再读一次：同一个 PID 91792、`resp=True`、WS 24.5MB、cpu 0.359s。
+  链尾又静置采了一次 30 秒：`delta_cpu=0.047s`，而 `WorkingSet64` 掉到 **2.4MB**（`PrivateMemorySize64` 4.2MB）。
+  窗口收起后系统会把常驻的工作集裁走，24.6 → 2.4 不是「界面没了」也不是泄漏——
+  常驻内存要盯 private 的谷底漂移，别拿 WS 当读数。
 - 一处读数要说清（我自己的脚本骗了一次）：装机回读打印的是 `ver=`（空串），
   看着像装了个没版本号的包。取证的读法是进程对象的 `$p.FileVersionInfo.ProductVersion`，
   而脚本头挂着 `$ErrorActionPreference='SilentlyContinue'`，属性取失败就静默成空。
