@@ -282,6 +282,40 @@ y=130..155 = 52+3×26、选中底色整行铺满 x=2..479；两行 chips 把导�
 数字与踩坑见 [APPEARANCE.md](APPEARANCE.md) 的「把没拍过的状态拍下来」「把筛选态拍下来」
 「行尾那几面小旗子」三节。
 
+### 0.1.13 发版链（2026-10-25 12:38 起，每一环都从服务端/进程表读回）
+
+- 版本号只有一处：`Cargo.toml` 的 `version` 0.1.12 → 0.1.13（界面和托盘读 `env!("CARGO_PKG_VERSION")`）。
+- 门与产物：`cargo test --release` **98 passed / 0 failed**；`touch src/main.rs` 强制重编，
+  输出里零 `warning`；12:40:43 落 `target\release\snip.exe` —— **10 168 832 字节**、
+  `Ver=0.1.13.0 Prod=0.1.13.0`、sha256 `08688E2CE9631CB76B0029451DA1DA54992D96D1250BA47973905D447BAD4494`。
+- 出图与像素门：用这颗新 exe 重出 17 档（12:41:03 落盘），`measure_shots.py` =
+  **17 张图 / 70 组断言 GATE=PASS**。逐档和 bump 之前那一份比：md5 全变，但
+  `ImageChops.difference().getbbox()` 量出来每一张的差异只有一处 ——
+  480 档 (463,344)–(467,350) 的 5×7px、316 档 (299,344)–(303)，就是底栏右下角版本号
+  最后一位数字（0.1.12 → 0.1.13）。**版式一个像素没动，动的只有那颗版本号**；
+  这颗数字也顺带证明夹具真的把版本属性灌进了界面，不是拍的上一轮旧图。
+- 真跑门：`tools/live_smoke.ps1 -NoBlur` → `RESULT pid=74940 panel=19598698 alive=True staysOpen=True
+  closedByHide=True reopens=True history=True wer=0` → **GATE=PASS**、`CLEANED pid=74940`
+  （临时实例自己收干净，没留常驻）。
+- 装机：`just deploy-workshop` 拷进 `C:\workshop\snip-0.1.13\`，12:41:58、10 168 832 字节，
+  **sha256 与 target 那份逐字节相同** → 起新 exe 并从进程表回读：起之前 `Get-Process snip` 计数 0
+  （上一版常驻早就不在了），起后 PID **103736**、`Path=C:\workshop\snip-0.1.13\snip.exe`、
+  Ver 0.1.13.0、WS 24.4MB、`Responding=True`；t+20s 仍是同一个 PID（cpu 0.172s → 0.219s、WS 没涨）、
+  `snip_count=1`；发版链跑完（约 5 分钟后）再读一次：同一个 PID、resp=True、WS 24.5MB。
+- 历史没丢：`%APPDATA%\snip\history.json` 54 896 字节、按 `"id":` 数 **81 条**（与 0.1.12 那轮一致），
+  mtime 12:42:07 是这次常驻自己写的。（`ConvertFrom-Json` 在 PS 5.1 上对这个文件抛
+  `System.ArgumentException`、`count=1` 是假读数，所以条数改用正则数 `"id":`。）
+- 提交：`85f2724207856903e6622313e1ca522a4a4c7760`（12:46:18），author/committer 都是
+  `PT123123 <31439216+PT123123@users.noreply.github.com>`；push 前四层扫过（工作树无未跟踪文件、
+  staged diff 2270 行、提交说明、`git log -p --all`）——无本机用户目录路径、无 QQ/邮箱、无 token；
+  已公开历史里那 7 处 `password` 命中全是 `1Password` 这个产品名（界面文案与注释），不是口令。
+- tag 与 release：`git push origin main` = `1062921..85f2724`，附注 tag `v0.1.13` 对象
+  `ca1fa67f647320087174d50e231e1cbd94bec624`；从服务端读回 `refs/heads/main` = 85f2724、
+  `refs/tags/v0.1.13` = ca1fa67，`gh api .../git/tags/ca1fa67` 确认 tag 对象 `.object.sha` = 85f2724。
+  <https://github.com/PT123123/snip/releases/tag/v0.1.13> `draft=false`，资产 `snip-0.1.13.exe`
+  **size=10168832、digest=sha256:08688e2c…4494**——与本机 `target\release\snip.exe`、
+  `C:\workshop\snip-0.1.13\snip.exe`、`target\snip-0.1.13.exe` 四个数是同一个。
+
 ### 0.1.12（2026-10-25 发版）：开了一条无头出图通道，量出三组版式缺陷（九处界面位置）
 
 0.1.11 那一节末尾写的「像素观感本轮仍然无证据」这一轮还上了。本机不许脚本截屏/点桌面 UI，
