@@ -141,8 +141,8 @@
 - `preview_follows_the_cursor_not_the_change_event` — 预览条以前只挂在 `on_selection_changed`
   上，而 `current-changed` **只在下标真的变了才发**：删掉光标那条之后下标没动、内容换了，
   预览就把已经不存在的那条继续摆着。修法是界面自己记住下标（`App.cursor` +
-  [src/main.rs:3517](../src/main.rs#L3517) `remember_cursor`），`refresh()` 每次重刷都按它取
-  [src/main.rs:2399](../src/main.rs#L2399) `preview_target`，越界和负数都归 `None`。
+  [src/main.rs:3522](../src/main.rs#L3522) `remember_cursor`），`refresh()` 每次重刷都按它取
+  [src/main.rs:2403](../src/main.rs#L2403) `preview_target`，越界和负数都归 `None`。
   **这条的 control 第一次是空的**：把 `if cursor < 0 { return None; }` 那道 guard 删掉门照样绿，
   因为 `-1 as usize` 回绕成天文数字，`.get()` 一样给 `None`——guard 的**效果**在，但它已经不是
   那条 guard 了。换成旧代码的真实形状 `cursor.max(0)` 才红在预期那句（`left: Some(7)`）。
@@ -222,7 +222,7 @@ PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有）�
   光标行（`Palette.selection-background` + 左侧 2px 通高竖条）、悬停行（`hover`）、
   进序列（`seq`）、待确认删除（`danger`）。槽位高度严格等于 `row-height`，上下不能加
   padding——`ClipList` 的滚动定位数学是「下标 × 行高」。
-- **行高只有一份公式**：[src/main.rs:2460](../src/main.rs#L2460) 的 `row_height_px(lines, rail, thumb)`
+- **行高只有一份公式**：[src/main.rs:2464](../src/main.rs#L2464) 的 `row_height_px(lines, rail, thumb)`
   由 Rust 算好灌进 `.slint` 的 `ClipList.row-height`（[src/main.rs:119](../src/main.rs#L119)），
   界面侧不再自己拼 `max()`。一轮之内 56px → 26px（开列 30px）的依据是：单行内容只需要
   一个 20px 视觉行，上下各 3px 就够喘气；以前那 56px 是「内容 + 次要文字」两行叠出来的。
@@ -230,7 +230,7 @@ PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有）�
   （缩略图 40px + 上下各 2px）。`has-image` 也来自设置里的 `store_images` 而不是当前模型，
   因为行高跟着模型抖会让「下标 × 行高」的数学失效。
 - **行尾那一列（rail）**：[src/main.rs:323](../src/main.rs#L323) 起，右对齐、定宽
-  `ROW_RAIL_W` = 104px（[src/main.rs:2455](../src/main.rs#L2455)，`.slint` 侧那份是
+  `ROW_RAIL_W` = 104px（[src/main.rs:2459](../src/main.rs#L2459)，`.slint` 侧那份是
   `RowLayout.rail-w`，`row_height_and_label_box_agree_with_slint` 钉住两边同数），
   内容是 `人类可读时间 · 字数`，字号沿用次要文字的 0.78rem、颜色 `dim`。
   时间的短说法在 `human_age_compact`（「刚刚 / 3分 / 2小时 / 3天」）。
@@ -238,7 +238,7 @@ PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有）�
   （见下面 `preview_header_is_the_only_home_for_source`），标签本来就有贴片那行筛选，
   附注走右键「写附注」。挤进 104px 只会把内容列吃掉。代价写在门里：
   内容列容量 = 面板宽 − 24（左右内边距）− 24（状态标记）− 40（缩略图，开着时）− 104（这一列）。
-- **预览条头部那一行**：[src/main.rs:2409](../src/main.rs#L2409) 的 `preview_meta` 画
+- **预览条头部那一行**：[src/main.rs:2413](../src/main.rs#L2413) 的 `preview_meta` 画
   「来源 · 时间 · 字数」，占 18px，全文从 y=24px 起。它**不受「行尾显示时间与字数」开关管**：
   那一列被关掉时，这里更得看得见来源。空来源（手动新建的片段、0.1.x 老历史文件没这个字段）
   说成「未知来源」，不画成「来源 」那种半个控件。
@@ -254,7 +254,7 @@ PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有）�
   在有图片的行和其余行之间不齐，换来的是行首不再有莫名的框。类型筛选仍走贴片那一行。
 - **状态标记在行尾、列的右边**：📌 置顶 / ✚ 进序列 / ✔ 已粘贴 以前塞在内容最前面，几面小旗子
   会把内容挤掉半截；现在最右一排是状态，次右才是时间/字数。
-- **搜索框是画得出边的直角框**：[src/main.rs:430](../src/main.rs#L430) 的 `SearchField`
+- **搜索框是画得出边的直角框**：[src/main.rs:434](../src/main.rs#L434) 的 `SearchField`
   用 `field` 铺底 + 1px `border` 描边，聚焦时整圈描边换强调色；不写圆角、不铺色带。
   中间那一版（0.1.9）把它收成「透明底 + 底部一条 1px 线」，装机后用户的原话是
   「主界面怎么没看到搜索框了」——量出来 `field`/`bg` 只有 1.02–1.08、`border`/`bg` 只有
@@ -265,14 +265,14 @@ PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有）�
   （[src/main.rs:2140](../src/main.rs#L2140) 的托盘菜单项「选项…」、处理函数在
   [src/main.rs:4843](../src/main.rs#L4843)）。
   `AppWindow` 的 `open-settings` 回调留着，只是主界面里再没有触发它的元素。
-- **行文案按容量填，不按源文本行数填**：`make_label`（[src/main.rs:2592](../src/main.rs#L2592)）
-  用 `label_box()`（[src/main.rs:2494](../src/main.rs#L2494)）算出「这一格能给
+- **行文案按容量填，不按源文本行数填**：`make_label`（[src/main.rs:2597](../src/main.rs#L2597)）
+  用 `label_box()`（[src/main.rs:2498](../src/main.rs#L2498)）算出「这一格能给
   文字用多少像素宽 × 几个视觉行」，贪心把内容塞满才打省略号。以前是取前 `clip_lines` 行，
   第一行很短的条目（地址、标题、代码片段首行）行里空着一大半却已经挂了「…」。
   字宽是估算（CJK/全角 1em、其余 0.55em），**`label_box` 里的常数必须跟 `.slint` 的
   ClipList 布局同步**：列表通栏（左右 0）、行内左右各 12px、行尾状态标记预留 24、
-  行尾列预留 `ROW_RAIL_W`（[src/main.rs:2497](../src/main.rs#L2497)）= 104、缩略图 40、
-  槽位高走 `row_height_px`（[src/main.rs:2460](../src/main.rs#L2460)）、行不缩进。
+  行尾列预留 `ROW_RAIL_W`（[src/main.rs:2501](../src/main.rs#L2501)）= 104、缩略图 40、
+  槽位高走 `row_height_px`（[src/main.rs:2464](../src/main.rs#L2464)）、行不缩进。
   视觉行按 20px 估，宁可少填一行也不给 Slint 留硬裁的机会。
   这一轮之后**次要文字不再吃掉一个视觉行**（它就在行尾那一列里），所以容量就是
   `clip_lines` 本身；`rail_costs_width_not_height` 把这条钉住。
@@ -320,8 +320,8 @@ PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有）�
 
 | 位置 | 来源 | 接线 |
 | --- | --- | --- |
-| 窗口 / 标题栏 / Alt-Tab | `assets/app-icon.png`（256） | [src/main.rs:956](../src/main.rs#L956) `icon: @image-url(...)` |
-| 系统托盘 | `assets/tray-icon.png`（64） | [src/main.rs:2163](../src/main.rs#L2163) `TrayIcon` 的 `icon` |
+| 窗口 / 标题栏 / Alt-Tab | `assets/app-icon.png`（256） | [src/main.rs:960](../src/main.rs#L960) `icon: @image-url(...)` |
+| 系统托盘 | `assets/tray-icon.png`（64） | [src/main.rs:2170](../src/main.rs#L2170) `TrayIcon` 的 `icon` |
 | 任务栏 / 资源管理器 / **任务管理器** | `assets/app.ico`（16~256 十帧） | [snip.rc:14](snip.rc#L14) `IDI_APP_ICON ICON` → build.rs 调 rc.exe 编进 PE 资源 |
 
 Slint 那两份是**编译期**塞进二进制的，PE 那份是链接期塞进去的——所以只换 PNG 不出
@@ -391,7 +391,7 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 托盘菜单不跟 snip 的主题走，得单独钉一次。Slint 的 `SystemTrayIcon` 把菜单交给 winit
 后端，再由 muda 0.19.3 调原生 `TrackPopupMenu` 画出来（`Cargo.lock` 里锁的是 muda 0.19.3，
 `platform_impl/windows/mod.rs` 里能看到 `MENUITEMINFOW` / `TrackPopupMenu`）。也就是说
-[src/main.rs:2185](../src/main.rs#L2185) 那段 `Menu { MenuItem { … } }` 声明的只有标题和回调，
+[src/main.rs:2189](../src/main.rs#L2189) 那段 `Menu { MenuItem { … } }` 声明的只有标题和回调，
 那份 HMENU 是系统画的，`apply_theme_all` 灌的 Slint 颜色变量一个都到不了它。
 
 真正的开关挂在**进程**身上：uxtheme 的 `SetPreferredAppMode`（导出**序数 135**，
@@ -400,7 +400,7 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 （[src/win32.rs:525](src/win32.rs#L525)）。136 不调的话，已经建好的 HMENU 还带着旧的绘制
 缓存，要等下次进程启动才变——所以运行期切主题必须连着刷一次。
 
-接线只有一个点：[src/main.rs:2995](../src/main.rs#L2995) 的 `apply_theme_all` 末尾按
+接线只有一个点：[src/main.rs:3000](../src/main.rs#L3000) 的 `apply_theme_all` 末尾按
 `THEMES[idx].dark` 调 `win32::set_native_menus_dark`。这条路径同时覆盖启动
 （[src/main.rs:4183](../src/main.rs#L4183)，在托盘创建之前）和运行期切主题
 （[src/main.rs:4758](../src/main.rs#L4758)），所以 8 套深色主题下菜单是黑的；选「暖沙」
@@ -982,3 +982,134 @@ Rust 算省略号要吃同一个数，两边由 `row_tail_flags_cost_width_and_r
   所以 M7/M8 分开跑，别指望一次构建分清两条红。
 - `cargo test`：98 条（+3），全绿。插入代码后 `doc_line_anchors_still_point_at_their_symbols`
   红过一次，`uv run python target/repoint_anchors.py` 搬 38 个锚点。
+
+## 本轮续三（把旗子挪到窄面板和米色底上：19 档，浅色主题那三面旗是看不见的）
+
+上一段量的是 480 宽 + 深色。旗子还有两个组合一张都没拍过：面板拖窄以后它会不会被顶到窗口外，
+还有浅色主题（暖沙）下那三颗 10px 字形压在米绿底上还认不认得出。补两档出图：
+`marks_narrow`（面板宽 ×0.66 = 316，三面旗 + 序列）、`marks_light`（`theme = warm` + 同样的旗子）。
+
+### 窄面板：没事，而且门的写法一开始就对了
+
+旗子的位置在门里写成**离右边缘多远**，不写绝对 x。所以换宽度不用改任何一个数字，两档量出来直接可比：
+
+| 档 | 三面旗 | 两面旗 | 一面旗 |
+|---|---|---|---|
+| `marks_on`（480） | x=423..465 = 离右 57..15 | 439..464 = 41..16 | 456..465 = 24..15 |
+| `marks_narrow`（316） | x=259..301 = 离右 57..15 | 275..300 = 41..16 | 292..301 = 24..15 |
+
+一模一样，旗子没被顶出去、也没并成一坨。正文在窄面板上让位 21 / 48 / 29px（要求 ≥8），
+最紧的第 0 行也还剩一颗字的余量；按容量填满 95% / 85%（下限 78%），说明让位是旗子扣的，
+不是贪心填自己偷懒。
+
+### 缺陷 5：浅色主题下三面旗基本看不见（真缺陷，用户碰得到）
+
+暖沙的 `Theme.dim` 是 (125,116,97)，压在序列行那块米绿底 (215,229,187) 上，门判的那颗最浓墨点
+(140,136,112) 只有 **2.69** 对比，另一颗 (125,116,97) 3.48——10px 的空心字形，下限 3.0 一条都不过。
+深色用 dim 是对的，浅色不该跟着用。改一行：
+
+```slint
+color: index == root.current-item
+    ? Palette.selection-foreground
+    : (Theme.dark ? Theme.dim : Theme.text);
+```
+
+改完暖沙最浓墨点 (86,83,67)=5.83、(59,52,42)=9.25、(58,51,41)=9.38~10.39；深色一个像素没动
+（苔黑上 3.71 / 4.81 / 6.88）。
+
+### 度量选错了会冤枉一颗好旗子
+
+第一版门判的是**中位墨色**，暖沙那三面量出来 1.88~3.22，深色 2.46~6.16——📌 首当其冲。
+6× 最邻近放大读它（`target/scratch-2026-10-25/_zoom_pin_light_pre.png`，改完那份是 `_post.png`）
+才明白：📌 在这套字体回退里是
+**空心轮廓**字形，画出来的每个像素都是抗锯齿过渡色，根本没有"实心"的那颗，中位天然偏淡。
+再按色相聚类核一遍，三面旗确实都是单色、只是被 `color:` 染过。判定于是换成**最浓那颗墨点**
+（`vals[0]`，按对行底的色差排序），中位只打印不判——门要红在该红的地方，不能把字形的画法算成缺陷。
+
+### 门自己的两条错
+
+- `measure_row_fill` 给 `marks_narrow` 第 0 行报「121%」：它把**旗子组的右边缘**当成了正文右边缘。
+  正文段必须先在旗子组左边缘切一刀（`cut = w - 旗子偏移 - 3`）才量，docstring 里写死了这条。
+- 「旗子并排不许重叠」那条断言原本**永远够不着**：`row_segments` 在 ≤10px 间距上会把三面旗并成一段，
+  从 segments 取到的永远是整组的盒子。改成从**拆分后的字形**（`flag_glyphs`，缝隙 >4px 才切）取。
+- 出图循环原来按精确档名接序列，`marks_narrow` / `marks_light` 加进来时漏接——画面里既没行底
+  也没 ➕，看着像缺陷其实是夹具没通电。改成按前缀认（`name.starts_with("marks_")`）。
+
+### 门与 control
+
+- 像素门：`19 张图 / 146 组断言`（上一段 17/70），空跑下限 60 → 110。
+- `tools/mutate_flag_shots.py`（`just flag-controls`）5 条变异，各自把一条断言打红一次：
+  抹掉 ➕→「该拆出 3 面旗」；✔ 右移 8px→「旗子组应在 x=292..301」；正文右推 18px→「压上了」；
+  暖沙那颗 ✔ 朝行底淡 60%→「低于 3.0」；没挂旗的第 1 行画一颗 ✔→「没挂旗」。
+  第一版有两条打在**错的断言**上——harness 自己的 `copy_span` 把像素写在源行的 y 上（"在第 1 行画旗子"
+  实际是复制第 6 行的），`move_span` 清的是个空区间（源没抹掉，等于没搬）。修完才是 CONTROLS=PASS。
+- 真旧图 control：`target/snapmarks_pre`（改颜色之前那一版出图）跑现在的门 → 恰好 `marks_light`
+  三面旗的对比度红，其余 143 组一条不红。
+- 源码门：`row_tail_flags_cost_width_and_render` 里从 `color:` 读到 `;`，必须含
+  `Theme.dark ? Theme.dim : Theme.text`。两条 control（`just layout-controls`）：回退成裸 `Theme.dim`、
+  深浅两支写反 → 都 FAILED。整串 11 条变异重跑一遍：`MUTANTS=11 SURVIVED=0`（撑杆 2 + 幽灵列 4 +
+  分隔线 3 + 旗子颜色 2），每条都红在该红的那句话上。
+- 复验：改完注释后 `cargo build --release` 重编，用这颗新 exe 重出 19 档，和 `target/snapshots`
+  逐张比 md5 —— **19/19 完全相同**。所以这批被量的像素确实是当前源码画的，不是上一轮的残留。
+  `cargo test --release` 98 passed / 0 failed、`just pixels` 146 组断言 GATE=PASS、
+  `just flag-controls` CONTROLS=PASS 全在这之后重跑过一遍。
+
+### 一次事故：两条 control 同时跑，把产品修复覆盖掉了
+
+`mutate_layout_gates.py` 用固定路径 `target/main.rs.gate-backup` 存原始文件。两个 run 同时在跑时，
+后启动那个在**前一个刚写进变异态**的瞬间读文件、把它当成 original 备份，收尾时再写回 `src/main.rs`——
+浅色主题那行修复就这么被自己的一条 control 顶掉了。当时 `cargo test` 报 98 绿是在文件已损坏的窗口里
+量的（`[跳过] 锚点命中 0 次` 才是真信号：备份根本不是当前代码），不可信。
+harness 现在开一把 `O_EXCL` 锁（`target/main.rs.gate.lock`，里面写占用者的 PID），
+已存在就拒绝启动并让人确认，一次只许一个 run；跑完删锁。
+
+顺带一条同族的、更蠢的手滑：`just shots` 的 `DIR` 是**位置参数**，写成 `just shots DIR=target/x`
+不会报错，只把字符串 `DIR=target/x` 当目录名，在项目根静默造出一个叫 `DIR=target` 的文件夹
+（19 张 PNG 躺在里面）。清掉了，用法注释也补进 `justfile` 头部。
+
+- `cargo test`：98 条全绿（锁加上之后重跑确认）。锚点搬 39 个。
+
+## 本轮续四（旗子压到光标行上、面板压到 200 宽：21 档，两条门错是 control 抓出来的）
+
+旗子还剩两个组合没拍：光标停在一面挂了三面旗的行上（`Palette.selection-foreground` 那支颜色
+从来没被量过一次），和面板压到 200 宽（三面旗那 42px 不随窗口缩，在 480 上是 9%，在 200 上是 21%）。
+补两档：`marks_sel`（`sel=0`，光标就压在那行三面旗上）、`marks_skinny`（200 宽 + 同样的开关）。
+
+### 两档的数
+
+- **光标行**：竖条 `y=52..77` = 52+0×26，选中底 `x=2..479` 整行铺满；旗子位 `423..465` =
+  离右边缘 57..15，**和没有光标时一颗不差**，正文照样让到 x=354（间隔 69px）。
+  换成 `selection-foreground` 之后旗子画成近黑 (0,0,0)/(0,21,38)，对选中蓝底 (0,120,212)
+  最浓墨点 4.08~4.64（下限 3.0）——这一支颜色选对了，只是以前没人量过。
+- **200 宽**：三面旗 `x=143..185` = 离右 57..15，和 480 的 `423..465`、316 的 `259..301`
+  同一个偏移，旗子没被挤掉、没被切；正文让位 13 / 40 / 22px（下限 8），按容量填满
+  97% / 78%（下限 78%，第 3 行正好压线）。
+
+### 两条门错，都是新档逼出来的
+
+- **「实心行」判据在光标格上是错的**：`bands` 拿面板底当参照，整格选中底色对面板底差 73，
+  于是空档那一行 475 列全命中 → 判成结构线跳过；可字所在那几行只有 289~415 列命中（字和
+  选中底差得少，那些列掉出去），**不够 90% 就不算实心** → 这一格被当成一行文字，
+  左边距量到 x=4 的底色，`marks_sel: 那行的文字从 x=4 才开始`。红的是门不是画面。
+  修法：给那一格用它自己的底做参照（`SEL_ROWS = {"row_sel": 3, "marks_sel": 0}` → `bands(..., sel=)`）。
+  **副产品比这条红更难看**：`row_sel` 那一档从此第一次量到光标行的正文（文字带 8→9 条、
+  最左 x=12 而不是整格跳过）——也就是说上一轮那条「左边距 12±6」在选中行上一直是半瞎的，
+  只是它恰好没被需要到。
+- **`flag_glyphs` 的扫描窗按「期望位置 + 容差」收死**（`w−hi_off+1`），于是 M7 把 ✔ 往右挪 8px
+  之后那颗字**整个掉出窗口**，门红在「只有 5 个墨点」上，而不是它该说的「旗子组应在 x=143..185」。
+  这就是 control 打偏：红是红了，说的不是这件事。扫描窗改成 `w−1`，M7 才红对了。
+
+### 门与 control
+
+- 像素门：`21 张图 / 196 组断言`（上一段 19/146），空跑下限 110 → 160。
+  `marks_sel` 的 `seq_rows` 收成 `(3,)`（第 0 行被选中底盖掉，再拿 `SEQ_RGB` 比就是门的错），
+  `marks_skinny` 的 `no_flag_rows` 留空（200 宽上正文自己就要顶到 x=w−24，那条反例下限失去意义）。
+- `just flag-controls` 从 5 条加到 **8 条**：M6 把光标行那颗 ✔ 朝选中底压 60% → 「低于 3.0」；
+  M7 在 200 宽那档把 ✔ 右挪 8px → 「旗子组应在 x=143..185」；M8 把光标行的正文整体右移 20px
+  → 「那行的文字从 x=32 才开始」（这条专门盯上面第一条门错：光标格要是又被整格跳过，M8 就不红）。
+  八条 `CONTROLS=PASS`。
+- 复验链：`cargo build --release` → `just shots` 重出 21 档 → 和这一轮取证用的临时目录逐张比 md5，
+  **21/21 相同** → `just pixels` GATE=PASS → `cargo test --release` 98 passed
+  （插了 16 行夹具代码，锚点漂 4 条，`repoint_anchors.py` 搬回）。
+
+

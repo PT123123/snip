@@ -78,14 +78,22 @@ def load(path):
     return px, w, h, vals[len(vals) // 2]
 
 
-def bands(px, w, h, bg, y0, y1, x0, x1, skip_solid=True):
+def bands(px, w, h, bg, y0, y1, x0, x1, skip_solid=True, sel=None):
     """[y0,y1)×[x0,x1) 里的文字带：每段是 (起, 止, 最左墨列, 最右墨列)。
 
     `skip_solid`：整行 90% 以上都是墨的那一行不算文字，是结构线（选中行的通栏
     描边、分隔线）——留着它会把上下两行的带粘成一条，行距就假抖。
     量缩略图那一格时要关掉：图块本身就是一整块实心。
+
+    `sel=(起, 止, 格底)`：光标那一格的「底」是选中色，不是面板底。拿面板底当参照，
+    整格底色每一列都算墨，实心判定只在**没有字的空档行**成立；一旦落到有字的那几行
+    （字和选中底的差 < 40 的那些列掉出去），这一格就不再算实心，于是左边距量到 x=4
+    ——那是底色，不是文字（marks_sel 实拍：y=59..70 只有 289~415 列命中，90% 线在 427）。
     """
-    hit = lambda x, y: abs(px[x, y] - bg) > 40  # noqa: E731  底色与面板底差 22，字差 90+
+    def hit(x, y):
+        ref = sel[2] if sel and sel[0] <= y < sel[1] else bg
+        return abs(px[x, y] - ref) > 40  # noqa: E731  底色与面板底差 22，字差 90+
+
     span = max(1, x1 - x0)
     out, start = [], None
     for y in range(y0, y1):
@@ -108,7 +116,8 @@ def bands(px, w, h, bg, y0, y1, x0, x1, skip_solid=True):
     return spans
 
 
-def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD, list_top=LIST_TOP):
+def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD,
+            list_top=LIST_TOP, sel_row=None):
     px, w, h, bg = load(path)
     fails = []
     # 搜索框那一格是通栏的 1px 边框，正好是「实心行」——按 skip_solid 的默认会被跳掉，
@@ -129,7 +138,14 @@ def measure(name, path, rail, thumb, list_bottom, pitch=True, x0=0, pad=LEFT_PAD
     # 只扫标签列，否则 40px 的图块和行首选中竖条会把上下两行的带粘成一条。
     # 右边界收到 w-2：选中行外面那一圈 1px 描边在 x=0 和 x=479 各留一根竖线，
     # 两条选中行相邻时会被它粘成一条 53px 的高带（多选档实拍）。
-    ls = [s for s in bands(px, w, h, bg, list_top, list_bottom, x0, w - 2) if s[1] - s[0] >= 6]
+    # 有光标那一档：把那一格的底当成那一格的参照（marks_sel 实拍，否则左边距量到 x=4 的底色）。
+    sel = None
+    if sel_row is not None:
+        y0c, y1c = list_top + sel_row * 26, list_top + (sel_row + 1) * 26
+        strip = sorted(px[x, y0c + 2] for x in range(x0 + 4, w - 2))
+        sel = (y0c, y1c, strip[len(strip) // 2])
+    ls = [s for s in bands(px, w, h, bg, list_top, list_bottom, x0, w - 2, sel=sel)
+          if s[1] - s[0] >= 6]
     if len(ls) < 5:
         fails.append(f"{name}: 只认出 {len(ls)} 条文字带，夹具本该有 9 行")
     if not thumb:
@@ -508,36 +524,76 @@ def measure_search(name, path, want):
     return fails
 
 
-# --- 行尾那几面小旗子（📌 置顶 / ➕ 进序列 / ✔ 已粘贴），marks_on 那一档 ---
-# 左右边缘是实拍：行右边距 468，三面旗 423..465（43px）、两面 439..464（26px）、
-# 一面 456..465（10px）。±3 的容差留给人眼看不出的字形留白。
-FLAG_ROWS = {0: (423, 465, 3), 3: (439, 464, 2), 6: (456, 465, 1)}
+# --- 行尾那几面小旗子（📌 置顶 / ➕ 进序列 / ✔ 已粘贴），marks_* 那三档 ---
+# 480 实拍：三面 423..465、两面 439..464、一面 456..465。这里一律写成「离面板右边缘
+# 的偏移」而不是绝对 x：316 那档（marks_narrow）实拍 x=259..301 = 316−57..316−15，
+# 和 480 一颗像素都不差。绝对写法只会让窄面板那一档假红，偏移写法才量得出
+# 「旗子被布局挤掉一格」和「正文把旗子顶出窗口」这两类窄面板缺陷。
+FLAG_ROWS = {0: (3, 57, 15), 3: (2, 41, 16), 6: (1, 24, 15)}
 FLAG_TOL = 3
+# 一颗旗子字形的墨点数下限。➕ 换回 U+271A 那种「零宽空白」是 0 点，
+# 被 HorizontalLayout 挤掉半截也上不了 20。
+FLAG_INK_MIN = 20
+# 字形落墨那颗像素对**所在行底色**的 WCAG 对比。量的是画出来的墨，不是 Theme.dim 的
+# 声明值——10px 的字形没有一颗像素是纯的，声明 3.48 的暖沙 dim 画出来最浓只有 2.69
+# （marks_light 实拍，人眼看就是「这一行没有旗子」）。
+# 取「最浓那颗」而不是「中位数」：📌 在这套字体回退里是**空心轮廓**（放大图看得见），
+# 整颗字形全是抗锯齿混合，中位数会把「画得出来的细线」误判成「看不见」；
+# 最浓那颗才是字形真正的落墨色，也是 WCAG 公式里那个「文字颜色」。
+FLAG_CONTRAST_MIN = 3.0
+# 拆字形的缝宽：旗子与旗子之间实测空 6~8px，同一颗字内部最多空 2px。
+GLYPH_GAP = 4
 # 这几行一面旗都没有（row4 是按容量填满的那行，不参与反例）：右边那一截必须空着。
 NO_FLAG_ROWS = (1, 2, 5, 7, 8)
-NO_FLAG_INK_X = 440
+NO_FLAG_RIGHT_OFF = 40
 TEXT_VS_FLAG_GAP = 8
 # 进序列那一行整行的底色（Theme.seq 实拍）。它和 chips 的下划线一样都套着 animate，
 # 但这一条在无头快照里是**画出来的**——所以「动画属性量不到」不能凭传说，得一条一条量。
-SEQ_RGB = (58, 51, 23)
+# 按主题取：本机深色那套（苔黑）是 (58,51,23)，暖沙是 (215,229,187)。
+SEQ_RGB = {"dark": (58, 51, 23), "warm": (215, 229, 187)}
 SEQ_TOL = 10
 # 底色只能在**保证是底**的地方采：正文密排的长 URL 行，x=200 那颗像素是字的抗锯齿边
 # （实拍 (136,132,115)）。所以采两处：行左边距里 x=4（整行底色铺到 x=2 以外，
 # row_sel 那一档量过），和「正文末字 → 第一面旗」这段空档的正中。
 SEQ_PAD_X, SEQ_GAP_MIN = 4, 20
-# 长 URL 行（default 第 3 行）和中文行（第 4 行）的墨迹右边缘，按**内容列宽的比例**要求：
+# 按容量填满的那几行，墨迹右边缘按**内容列宽的比例**要求：
 # 按 16px 估字宽时只画到 282 / 327（占列宽 62% / 69%），按量出来的 1em=12px 之后是
 # 365 / 429（80% / 94%）。ASCII 一律按 0.55em 估、URL 实测 5.5px，所以纯 ASCII 行
 # 天生比中文行留得多一截；下限取 78% 是「宁可早半个字打省略号，也不许空一大截」那条
 # 取舍的底线，再低就说明字宽估算漂回 16px 那一侧了。
-ROW_FILL_MIN = {3: 0.78, 4: 0.90}
-ROW_BOX_PX = 480 - 24  # label_box(1, 480, …) 在默认档的内容列宽
+# 每行自带「这一行挂几面旗」：内容列 = 面板宽 − 24 − marks_w(旗数)，窄面板那一档
+# 咬掉 54px 之后还要填满，才是「旗子的预留量没跟着窗口走」的反例。
+ROW_FILL = {
+    "default": {3: (0.78, 0), 4: (0.90, 0)},
+    "marks_narrow": {0: (0.78, 3), 3: (0.78, 2)},
+    # 200 宽那档：三面旗咬掉 54 之后内容列只剩 122px，还没到 60 的下限，
+    # 所以这一档照样该填满——填不满就是字宽估算在窄面板上另起了一套。
+    "marks_skinny": {0: (0.78, 3), 3: (0.78, 2)},
+}
+ROW_X_PAD, MARKS_W = 24, (0.0, 24.0, 39.0, 54.0)  # MARKS_W = Rust 的 marks_w(n)
+# 哪一档把光标停在第几行：那一格的底是选中色，量左边距/行距时它是那一格自己的参照，
+# 拿面板底当参照会把整格底色当成墨（marks_sel 实拍：左边距量到 x=4，红的是门）。
+SEL_ROWS = {"row_sel": 3, "marks_sel": 0}
+
+
+def lum(p):
+    return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+
+
+def wcag(a, b):
+    """两个颜色的 WCAG 对比度（1..21）。用现成公式，不自己发明阈值口径。"""
+    def lin(v):
+        v /= 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+
+    la = 0.2126 * lin(a[0]) + 0.7152 * lin(a[1]) + 0.0722 * lin(a[2])
+    lb = 0.2126 * lin(b[0]) + 0.7152 * lin(b[1]) + 0.0722 * lin(b[2])
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 
 
 def row_segments(rgb, i, row_h=26, top=LIST_TOP_MEASURED, x1_off=11):
     """第 i 行的墨迹段（每段 [左, 右]）：底色按行取，序列行的整行底色不参与。"""
     px, w = rgb.load(), rgb.size[0]
-    lum = lambda p: 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]  # noqa: E731
     y0, y1 = top + i * row_h, top + (i + 1) * row_h
     fill = lum(px[5, y0 + row_h // 2])
     cols = sorted({x for x in range(LEFT_PAD, w - x1_off) for y in range(y0, y1)
@@ -551,62 +607,169 @@ def row_segments(rgb, i, row_h=26, top=LIST_TOP_MEASURED, x1_off=11):
     return segs
 
 
-def measure_flags(name, path):
-    """行尾旗子：该挂几面挂几面、没挂的一枚都不许多，正文不许压上来。"""
-    rgb = Image.open(path).convert("RGB")
+def row_fill(rgb, i, row_h=26, top=LIST_TOP_MEASURED):
+    """第 i 行的底色：取左边距里 x=4 那颗——整行底色铺到 x=2 以外（row_sel 量过）。"""
     px = rgb.load()
+    return px[SEQ_PAD_X, top + i * row_h + row_h // 2]
+
+
+def flag_glyphs(rgb, i, row_h=26, top=LIST_TOP_MEASURED):
+    """把第 i 行末尾的旗子盒拆成一颗颗字形：[(左, 右, 最浓墨色, 中位墨色, 墨点数)]。"""
+    px, w = rgb.load(), rgb.size[0]
+    _, lo_off, hi_off = FLAG_ROWS[i]
+    y0, y1 = top + i * row_h, top + (i + 1) * row_h
+    fl = lum(row_fill(rgb, i))
+    cols = {}
+    # 扫到 w−1 而不是 w−hi_off：旗子被顶到右边距外（M7 实拍：200 宽上 ✔ 跑到 x=184..193）
+    # 正是这一条断言要抓的缺陷，窗口按「期望位置 + 容差」收死就等于看不见它，
+    # 只会让墨点数那条先红——红在别处 = control 打偏。
+    for x in range(w - lo_off - FLAG_TOL, w - 1):
+        hits = [px[x, y] for y in range(y0, y1) if abs(lum(px[x, y]) - fl) > 40]
+        if hits:
+            cols[x] = hits
+    segs, cur = [], []
+    for x in sorted(cols):
+        if cur and x - cur[-1] > GLYPH_GAP:
+            segs.append((cur[0], cur[-1]))
+            cur = []
+        cur.append(x)
+    if cur:
+        segs.append((cur[0], cur[-1]))
+    out = []
+    for a, b in segs:
+        vals = sorted((c for x in range(a, b + 1) if x in cols for c in cols[x]),
+                      key=lambda c: -abs(lum(c) - fl))
+        out.append((a, b, vals[0], vals[len(vals) // 2], len(vals)))
+    return out
+
+
+def row_ink_cols(rgb, i, x1_off=11, row_h=26, top=LIST_TOP_MEASURED):
+    """第 i 行有墨的列（整行底色不参与）。"""
+    px, w = rgb.load(), rgb.size[0]
+    y0, y1 = top + i * row_h, top + (i + 1) * row_h
+    fl = lum(row_fill(rgb, i))
+    return sorted({x for x in range(LEFT_PAD, w - x1_off) for y in range(y0, y1)
+                   if abs(lum(px[x, y]) - fl) > 40})
+
+
+def measure_flags(name, path, theme="dark", seq_rows=(0, 3), no_flag_rows=NO_FLAG_ROWS):
+    """行尾旗子：该挂几面挂几面、每面都画得出来、和行底分得开，正文不许压上来。
+
+    旗子组的位置按**拆出来的字形**取（第一颗的左边缘、最后一颗的右边缘），
+    不按 `row_segments` 的合并段取：那条按 10px 缝合并，正文一旦挤进旗子那一截
+    （就是「压上了」这个缺陷本身）会和旗子粘成一段，位置断言先红、间隔断言永远轮不到。
+
+    `seq_rows` 是「这几行进了解列，整行该是 Theme.seq 底色」：光标停在哪一行，那一格
+    就被选中底盖掉（marks_sel 那一档），再拿 SEQ_RGB 去比就是门的错不是画面的错。
+    `no_flag_rows` 是反例行；面板窄到正文自己就要顶到 x=w−24 时（200 那一档）这条
+    下限失去意义，留空。
+    """
+    rgb = Image.open(path).convert("RGB")
+    w, px = rgb.size[0], rgb.load()
     fails = []
-    for i, (lo, hi, n) in FLAG_ROWS.items():
-        segs = row_segments(rgb, i)
-        if not segs:
+    checks = 0
+    for i, (n, lo_off, hi_off) in FLAG_ROWS.items():
+        cols = row_ink_cols(rgb, i)
+        glyphs = flag_glyphs(rgb, i)
+        if not cols:
             fails.append(f"{name}: 第 {i} 行一个字都没有，{n} 面旗无从谈起")
             continue
-        got = segs[-1]
-        if abs(got[0] - lo) > FLAG_TOL or abs(got[1] - hi) > FLAG_TOL:
-            fails.append(f"{name}: 第 {i} 行挂 {n} 面旗，墨迹应在 x={lo}..{hi}±{FLAG_TOL}，"
-                         f"实拍 {got[0]}..{got[1]}——少一截就是某面旗的字形画不出来（➕ 换成 ✚ 就是这样）")
-        elif len(segs) < 2:
-            fails.append(f"{name}: 第 {i} 行只有旗子没有正文？段 = {segs}")
-        else:
-            gap = got[0] - segs[-2][1]
-            if gap < TEXT_VS_FLAG_GAP:
-                fails.append(f"{name}: 第 {i} 行正文末字离第一面旗只有 {gap}px（≥{TEXT_VS_FLAG_GAP}）——压上了")
-            print(f"  {name:11s} 第 {i} 行 {n} 面旗 x={got[0]}..{got[1]}  正文让到 x={segs[-2][1]}  间隔 {gap}px")
-        if i in (0, 3):  # 这两行进了解列，整行该是 Theme.seq 底色
+        checks += 1
+        if not glyphs:
+            fails.append(f"{name}: 第 {i} 行该挂 {n} 面旗，"
+                         f"x≥{w - lo_off - FLAG_TOL} 里一颗字形都没有")
+            continue
+        got = (glyphs[0][0], glyphs[-1][1])
+        want = (w - lo_off, w - hi_off)
+        body = [x for x in cols if x < got[0]]
+        if not body:
+            fails.append(f"{name}: 第 {i} 行第一面旗（x={got[0]}）左边没有正文，"
+                         "这一行该有正文")
+            continue
+        text_end, gap = max(body), got[0] - max(body)
+        checks += 1
+        if abs(got[0] - want[0]) > FLAG_TOL or abs(got[1] - want[1]) > FLAG_TOL:
+            fails.append(f"{name}: 第 {i} 行挂 {n} 面旗，旗子组应在 x={want[0]}..{want[1]}±{FLAG_TOL}"
+                         f"（面板宽 {w}，离右边缘 {lo_off}..{hi_off}），实拍 {got[0]}..{got[1]}"
+                         "——靠左就是正文挤上来了或旗子没贴右边缘，靠右就是旗子被顶到窗口外")
+        if gap < TEXT_VS_FLAG_GAP:
+            fails.append(f"{name}: 第 {i} 行正文末字（x={text_end}）离第一面旗只有 {gap}px"
+                         f"（≥{TEXT_VS_FLAG_GAP}）——压上了")
+        print(f"  {name:13s} 第 {i} 行 {n} 面旗 x={got[0]}..{got[1]}（离右 {w - got[0]}..{w - got[1]}）"
+              f"  正文让到 x={text_end}  间隔 {gap}px")
+        checks += 1
+        if len(glyphs) != n:
+            fails.append(f"{name}: 第 {i} 行该拆出 {n} 面旗，盒子里只有 {len(glyphs)} 颗 "
+                         f"{[(a, b) for a, b, _, _, _ in glyphs]}——旗子被布局挤掉一颗，"
+                         "或者某个字形在这套字体回退里画不出来")
+        for (a, b, deep, mid, dots) in glyphs:
+            fill = row_fill(rgb, i)
+            c = wcag(fill, deep)
+            checks += 1
+            if dots < FLAG_INK_MIN:
+                fails.append(f"{name}: 第 {i} 行 x={a}..{b} 那颗旗子只有 {dots} 个墨点"
+                             f"（≥{FLAG_INK_MIN}）——字形画虚了或被切掉一半")
+            if c < FLAG_CONTRAST_MIN:
+                fails.append(f"{name}: 第 {i} 行 x={a}..{b} 那颗旗子的落墨 {deep} 对行底 {fill} "
+                             f"只有 {c:.2f}，低于 {FLAG_CONTRAST_MIN}——这一档的旗子等于没画"
+                             "（浅色主题沿用 Theme.dim 就是这个下场，暖沙实拍 2.69）")
+            print(f"      旗 x={a}..{b} 墨点 {dots}  落墨 {deep} 对行底 {fill} 对比 {c:.2f}"
+                  f"（下限 {FLAG_CONTRAST_MIN}，中位墨色 {mid} {wcag(fill, mid):.2f} 只打印不判）")
+        if i in seq_rows:  # 这几行进了解列，整行该是 Theme.seq 底色
+            want_rgb = SEQ_RGB[theme]
             y = LIST_TOP_MEASURED + i * 26 + 13
             pts = [SEQ_PAD_X]
-            gap = got[0] - segs[-2][1] if len(segs) >= 2 else 0
             if gap >= SEQ_GAP_MIN:
-                pts.append((segs[-2][1] + got[0]) // 2)
+                pts.append((text_end + got[0]) // 2)
             for x in pts:
-                c = px[x, y]
-                if not all(abs(c[k] - SEQ_RGB[k]) < SEQ_TOL for k in range(3)):
-                    fails.append(f"{name}: 第 {i} 行进了解列，x={x} 那颗底色却是 {c}，应是 {SEQ_RGB}")
-    w = rgb.size[0]
-    for i in NO_FLAG_ROWS:
+                cc = px[x, y]
+                checks += 1
+                if not all(abs(cc[k] - want_rgb[k]) < SEQ_TOL for k in range(3)):
+                    fails.append(f"{name}: 第 {i} 行进了解列，x={x} 那颗底色却是 {cc}，"
+                                 f"{theme} 主题应是 {want_rgb}")
+    for i in no_flag_rows:
         segs = row_segments(rgb, i)
-        if segs and segs[-1][1] >= NO_FLAG_INK_X:
-            fails.append(f"{name}: 第 {i} 行没挂旗，墨迹却画到 x={segs[-1][1]}（≥{NO_FLAG_INK_X}）——多画了旗子")
-    return fails
+        checks += 1
+        limit = w - NO_FLAG_RIGHT_OFF
+        if segs and segs[-1][1] >= limit:
+            fails.append(f"{name}: 第 {i} 行没挂旗，墨迹却画到 x={segs[-1][1]}（≥{limit} = 离右边缘 "
+                         f"{NO_FLAG_RIGHT_OFF}）——多画了旗子")
+    return fails, checks
 
 
-def measure_row_fill(name, path):
-    """按容量填满的那两行：省略号得真的贴近行尾，不许右边空一大截。"""
+def measure_row_fill(name, path, marks_by_row):
+    """按容量填满的那几行：省略号得真的贴近行尾，不许右边空一大截。
+
+    量的是**正文**那一截，不是行尾的旗子：旗子本来就钉在右边缘，拿它当「填满」
+    等于给自己打满分（marks_narrow 第一版就这么假绿过一次——121% 才露馅）。
+    """
     rgb = Image.open(path).convert("RGB")
+    w = rgb.size[0]
     fails = []
-    for i, ratio in sorted(ROW_FILL_MIN.items()):
+    checks = 0
+    for i, (ratio, marks) in sorted(marks_by_row.items()):
         segs = row_segments(rgb, i)
+        checks += 1
         if not segs:
             fails.append(f"{name}: 第 {i} 行没有墨迹")
             continue
-        got = segs[-1][1]
-        want = round(ratio * ROW_BOX_PX)
+        # 旗子组的左边缘（按 FLAG_ROWS 的偏移反推）：正文段必须整颗落在这条线左边。
+        cut = w - {0: 0, 1: 24, 2: 41, 3: 57}[marks] - FLAG_TOL if marks else w
+        body = [b for a, b in segs if b < cut]
+        if not body:
+            fails.append(f"{name}: 第 {i} 行在 x<{cut} 里没有正文墨迹，只有旗子？段 = {segs}")
+            continue
+        got = max(body)
+        box = w - ROW_X_PAD - MARKS_W[marks]
+        want = round(ratio * box)
         if got - LEFT_PAD < want:
-            fails.append(f"{name}: 第 {i} 行的字只画到 x={got}（正文宽 {got - LEFT_PAD}px），"
-                         f"该到 ≥{want}px（内容列 {ROW_BOX_PX}px 的 {ratio:.0%}）——"
+            fails.append(f"{name}: 第 {i} 行的正文只画到 x={got}（宽 {got - LEFT_PAD}px），"
+                         f"该到 ≥{want}px（{marks} 面旗下的内容列 {box}px 的 {ratio:.0%}）——"
                          "字宽又按 16px 估了（实测 1em=12px），右边白空一截")
-        print(f"  {name:11s} 第 {i} 行填满到 x={got}（正文 {got - LEFT_PAD}px，下限 {want}px = {ratio:.0%}）")
-    return fails
+        print(f"  {name:13s} 第 {i} 行正文到 x={got}（宽 {got - LEFT_PAD}px = "
+              f"{marks} 面旗列宽 {box}px 的 {(got - LEFT_PAD) / box:.0%}，下限 {ratio:.0%}）")
+    return fails, checks
+
 
 
 def main():
@@ -636,6 +799,16 @@ def main():
         # 行尾那几面小旗子：置顶是数据驱动的（每档都画着 📌），另外两面要靠开关，
         # 所以 marks_on 是 ➕ / ✔ 第一次进画面——它同时是「旗子占多宽」的唯一实测来源。
         ("marks_on", "marks_on.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        # 旗子的预留宽度在 480 上量出来是「离右边缘 57/41/24」，窄面板那一档必须复量：
+        # 316 的内容列咬掉 54px 只剩 238，旗子会不会被布局挤掉、正文会不会硬切，只有像素知道。
+        ("marks_narrow", "marks_narrow.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
+        # 同一组旗子换到米底：Theme.dim 在深底上量得过，在浅底上加序列行的米绿底色就糊成一团。
+        ("marks_light", "marks_light.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "warm", LIST_TOP),
+        # 光标压在三面旗那一行：旗子换成 selection-foreground，行底换成选中蓝，两边都没量过。
+        # 和 row_sel 一样整格是实心底色 → 不核行距、扫描从 x=4 起（那道竖条会钉住 x=0）。
+        ("marks_sel", "marks_sel.png", False, False, LIST_BOTTOM, False, 4, LEFT_PAD, "dark", LIST_TOP),
+        # 200 宽 + 三面旗：旗子那 42px 不随窗口缩，占掉面板 21%。
+        ("marks_skinny", "marks_skinny.png", False, False, LIST_BOTTOM, True, 0, LEFT_PAD, "dark", LIST_TOP),
     ]
     # 这 4 张不进上面那张表：它们各自只被专门的那条断言量（空态/搜索/浮条）。
     extras = ["empty_hist.png", "no_match.png", "search_on.png", "undo_bar.png"]
@@ -645,14 +818,17 @@ def main():
         if not os.path.exists(p):
             all_fails.append(f"{name}: 缺图 {p}")
             continue
-        for part in (measure(name, p, rail, thumb, bottom, pitch, x0, pad, top),
+        for part in (measure(name, p, rail, thumb, bottom, pitch, x0, pad, top,
+                             SEL_ROWS.get(name)),
                      measure_dividers(name, p, theme),
                      measure_footer(name, p)):
             all_fails += part
             checked += 1
     # 光标行那道竖条 + 那一格的选中底色：一个正例（第 3 行 → y=52+3×26），四个反例。
-    for name, index in [("row_sel", 3), ("default", None), ("chips_on", None),
-                        ("text_only", None), ("rail_on", None)]:
+    # marks_sel 是第二个正例，而且光标压在三面旗上——竖条、选中底、右边缘那 42px 旗子位
+    # 三样同时成立才算这一格没被挤坏。
+    for name, index in [("row_sel", 3), ("marks_sel", 0), ("default", None),
+                        ("chips_on", None), ("text_only", None), ("rail_on", None)]:
         p = os.path.join(d, name + ".png")
         if not os.path.exists(p):
             all_fails.append(f"{name}: 缺图 {p}")
@@ -660,18 +836,35 @@ def main():
         all_fails += measure_stripe(name, p, index)
         all_fails += measure_selection(name, p, index)
         checked += 2
-    # 行尾旗子（正例 + 反例 + 底色）和「填满的那两行不许空一大截」。
-    for name in ("marks_on",):
+    # 行尾旗子（该挂几面挂几面、每面都画得出来、和行底分得开），
+    # 和「填满的那几行不许空一大截」——两样都在三档 × 主题 / 宽度 的组合上跑。
+    themes = {s[0]: s[8] for s in shots}
+    # 每档各自交代「哪几行该有解列底色」「哪几行一面旗都不许有」：光标那一格被选中底
+    # 盖掉（marks_sel），200 宽那档正文自己就要顶到 x=w−24（marks_skinny），
+    # 照抄 480 的配置只会量出两条门的假红。
+    flag_shots = {
+        "marks_on": {},
+        "marks_narrow": {},
+        "marks_light": {},
+        "marks_sel": {"seq_rows": (3,)},
+        "marks_skinny": {"no_flag_rows": ()},
+    }
+    for name, kw in flag_shots.items():
         p = os.path.join(d, name + ".png")
         if not os.path.exists(p):
             all_fails.append(f"{name}: 缺图 {p}")
             continue
-        all_fails += measure_flags(name, p)
-        checked += 4
-    p = os.path.join(d, "default.png")
-    if os.path.exists(p):
-        all_fails += measure_row_fill("default", p)
-        checked += 2
+        fails, checks = measure_flags(name, p, themes[name], **kw)
+        all_fails += fails
+        checked += checks
+    for name, marks_by_row in sorted(ROW_FILL.items()):
+        p = os.path.join(d, name + ".png")
+        if not os.path.exists(p):
+            all_fails.append(f"{name}: 缺图 {p}")
+            continue
+        fails, checks = measure_row_fill(name, p, marks_by_row)
+        all_fails += fails
+        checked += checks
     # 空态两档 + 「两档图标不许共用一颗」
     bands_by = {}
     for name, want in [("empty_hist", 3), ("no_match", 2)]:
@@ -731,8 +924,8 @@ def main():
     if stray:
         all_fails.append(f"{d} 里有 {len(stray)} 张图没进这张表：{'、'.join(stray)}——"
                          "出图通道加了档却没加断言，报出来的图数会骗人")
-    if checked < 60:
-        all_fails.append(f"像素门只跑了 {checked} 组断言，低于下限 60——出图档或这张表被删了")
+    if checked < 160:
+        all_fails.append(f"像素门只跑了 {checked} 组断言，低于下限 160——出图档或这张表被删了")
     print(f"\n核了 {len(want_pngs)} 张图 / {checked} 组断言")
     if all_fails:
         print("GATE=FAIL")

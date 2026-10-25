@@ -4,6 +4,7 @@
 每条变异都只改 src/main.rs 的一处，跑完立刻按备份还原；最后核对文件字节数没变。
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "main.rs"
 BAK = ROOT / "target" / "main.rs.gate-backup"
+LOCK = ROOT / "target" / "main.rs.gate.lock"
 
 MUTANTS = [
     ("撑杆门：把 alignment: center 塞回多选栏", "stretch_rods",
@@ -35,6 +37,12 @@ MUTANTS = [
      "第一行）。\n                        y: 0px;\n", "第一行）。\n"),
     ("分隔线门：底栏那根线不写 y", "band_dividers",
      "中间划断。\n                        y: 0px;\n", "中间划断。\n"),
+    ("旗子颜色门：浅色主题回退成 Theme.dim（暖沙实拍 2.69 对比）",
+     "row_tail_flags_cost_width_and_render",
+     "(Theme.dark ? Theme.dim : Theme.text)", "Theme.dim"),
+    ("旗子颜色门：深浅两支写反了（深色拿实色、浅色拿淡色）",
+     "row_tail_flags_cost_width_and_render",
+     "(Theme.dark ? Theme.dim : Theme.text)", "(Theme.dark ? Theme.text : Theme.dim)"),
 ]
 
 
@@ -48,6 +56,16 @@ def run(test_name):
 
 def main():
     only = sys.argv[1] if len(sys.argv) > 1 else ""
+    # 两个 run 会共用同一份备份互相踩：上一轮把变异态当成 original 存下来，
+    # 收尾时把它写回 src/main.rs，产品代码就这么被自己的一条 control 改掉了。
+    try:
+        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        print(f"[拒绝] 另一个 mutate_layout_gates 还占着 src/main.rs（锁：{LOCK}，里面是它的 PID）。"
+              "确认那个进程已经死了再删掉锁文件。")
+        return 2
+    os.write(fd, str(os.getpid()).encode())
+    os.close(fd)
     shutil.copyfile(SRC, BAK)
     original = SRC.read_bytes()
     bad = []
@@ -70,6 +88,7 @@ def main():
             SRC.write_bytes(original)
     finally:
         SRC.write_bytes(original)
+        os.unlink(LOCK)
     assert SRC.read_bytes() == original, "还原失败！src/main.rs 和备份不一致"
     ran = len(MUTANTS) if not only else sum(1 for m in MUTANTS if only in m[0])
     print(f"\nMUTANTS={ran} SURVIVED={len(bad)}")

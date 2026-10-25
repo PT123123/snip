@@ -384,9 +384,13 @@ slint::slint! {
                                 + (item.pasted ? " ✔" : "");
                             font-size: 10px;
                             vertical-alignment: center;
+                            // 浅色主题不用 dim：暖沙的 dim 是 (125,116,97)，压在序列行的
+                            // 米绿底 (215,229,187) 上，门判的那颗最浓墨点实测只有 2.69 对比
+                            // （marks_light 实拍，下限 3.0），10px 的三面旗等于看不见。
+                            // 深色主题留着 dim：同一批旗子在苔黑上最浓墨点 3.71~6.88，够用。
                             color: index == root.current-item
                                 ? Palette.selection-foreground
-                                : Theme.dim;
+                                : (Theme.dark ? Theme.dim : Theme.text);
                         }
                     }
                 }
@@ -4410,6 +4414,37 @@ fn snapshot_mode() {
             s.show_paste_mark = true;
             s.paste_sequence = true;
         }, "", FIXTURE_ROWS, false, -1, 0),
+        // 旗子的预留宽度（每颗 15px + 布局 9px）是在 480 宽上量的。面板缩到 316 时
+        // 内容列只剩 238px，两头都得量：正文会不会被三面旗顶到硬切，
+        // 旗子自己会不会被 HorizontalLayout 挤掉一格（它没有 elide，切了就是没字）。
+        ("marks_narrow", |s| {
+            s.panel_width = (s.panel_width as f32 * 0.66) as u32;
+            s.show_paste_mark = true;
+            s.paste_sequence = true;
+        }, "", FIXTURE_ROWS, false, -1, 0),
+        // 浅底 + 旗子：旗子的字形走 `Theme.dim`，深色底上量过它和行底分得开；
+        // 暖沙那套的 dim 比它自己的 seq 只深一点点，而「进序列 + 置顶 + 已粘贴」
+        // 那三面旗正好压在 seq 底色上——这一档量的就是最低的那组对比。
+        ("marks_light", |s| {
+            s.theme = "warm".into();
+            s.show_paste_mark = true;
+            s.paste_sequence = true;
+        }, "", FIXTURE_ROWS, false, -1, 0),
+        // 旗子 × 光标行：`Palette.selection-foreground` 是旗子唯一一次换色，从来没被量过。
+        // 光标就停在那面三面旗上（第 0 行），要量的是选中底色对旗子墨迹的对比，
+        // 还有那道 2px 竖条、整格选中底和右边缘那 42px 旗子位会不会互相挤。
+        ("marks_sel", |s| {
+            s.show_paste_mark = true;
+            s.paste_sequence = true;
+        }, "", FIXTURE_ROWS, false, 0, 0),
+        // 旗子 × 200 宽：三面旗钉死 42px（离右边缘 57..15，不随窗口缩），
+        // 内容列咬完只剩 122px。这一档问的是「面板再窄也不许把旗子挤出画面、
+        // 也不许让正文压上旗子」——42px 在 480 上是 9%，在 200 上是 21%。
+        ("marks_skinny", |s| {
+            s.panel_width = 200;
+            s.show_paste_mark = true;
+            s.paste_sequence = true;
+        }, "", FIXTURE_ROWS, false, -1, 0),
         // 以下四档是运行期状态，不是设置开关：以前这屏里最常被看到的状态没拍过。
         ("empty_hist", |_| {}, "", 0, true, -1, 0),
         ("no_match", |_| {}, "zzz 夹具里没有的词", 0, false, -1, 0),
@@ -4437,8 +4472,9 @@ fn snapshot_mode() {
         *app.marked.lock().unwrap() = Vec::new();
         // 序列和上面两样一样每档无条件落一次，只写「开」那一档会让这条 id 漏进后面所有屏。
         // 2 = 长 URL 行（两面旗），4 = 置顶行（三面旗）：一面旗的对照是 6（已粘贴）。
+        // 按前缀认：marks_narrow / marks_light 拍的是同一组旗子，只是换了宽度或主题。
         *app.seq.lock().unwrap() =
-            if name == "marks_on" { vec![2u64, 4] } else { Vec::new() };
+            if name.starts_with("marks_") { vec![2u64, 4] } else { Vec::new() };
         *app.undo.lock().unwrap() = (name == "undo_bar").then(|| Undo {
             label: "已删除 2 条 · 点撤销放回".to_string(),
             removed: Vec::new(),
@@ -5746,6 +5782,21 @@ mod tests {
             label_box(1, 480, false, false, false, 0).0,
             456.0,
             "没有旗子的行还在白扣旧的那 24px"
+        );
+        // 旗子的落墨色必须跟着主题的深浅走。暖沙的 dim 是 (125,116,97)，压在序列行的
+        // 米绿底 (215,229,187) 上，10px 字形画出来最浓那颗只有 2.69 对比
+        // （marks_light 那一档实拍，见 docs/APPEARANCE.md），人眼看就是「这一行没旗子」。
+        // 这条只钉「界面里写的是哪个表达式」，效果由 measure_shots 的
+        // FLAG_CONTRAST_MIN 在 marks_on / marks_light 两档上逐颗字形量。
+        let col_at = mat + src[mat..]
+            .find("color: ")
+            .expect("旗子那一格没有 color: 了？");
+        let col_expr = &src[col_at..col_at + src[col_at..].find(';').unwrap()];
+        let want = ["Theme.dark ? Theme.", "dim : Theme.text"].concat();
+        assert!(
+            col_expr.contains(want.as_str()),
+            "旗子的颜色写成了 {col_expr}：浅色主题得换成 Theme.text，\
+             沿用 dim 在米底上实测只有 2.69 对比"
         );
     }
 

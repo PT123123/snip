@@ -27,7 +27,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4258](src/main.rs#L4258) `grab_image` |
+| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4263](src/main.rs#L4263) `grab_image` |
 | 记录复制的文件（CF_HDROP） | `store_files` | 捕获 | [src/store.rs:319](src/store.rs#L319) `add_files` |
 | Ignore Duplicates（重复项上移而非新增） | `keep_duplicates` | 捕获 | `src/store.rs` `add()` 的去重分支，受 `Policy::keep_duplicates` 控制 |
 | Ignore Consecutive Duplicates | `keep_back_to_back_duplicates` | 捕获 | 同上，`Policy::keep_back_to_back` |
@@ -35,17 +35,17 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5405](src/main.rs#L5405) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5161](src/main.rs#L5161) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2177](src/main.rs#L2177) |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5442](src/main.rs#L5442) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5198](src/main.rs#L5198) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2181](src/main.rs#L2181) |
 | 每条目显示来源程序 | `source` 字段 + 预览条头部 | 显示与搜索 | 实测抓到 `source: "chatgpt"`；行内不再显示，入口是底部预览窗格那一行 |
-| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3239](src/main.rs#L3239) `run_on_copy` |
+| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3244](src/main.rs#L3244) `run_on_copy` |
 
 ### 显示与搜索（对应 Ditto 的主窗口）
 
 | Ditto 功能 | snip 开关 | 标签页 | 备注 |
 |---|---|---|---|
-| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2296](src/main.rs#L2296) `Matcher::build`，[src/main.rs:2629](src/main.rs#L2629) `render` 过滤列表 |
-| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:3188](src/main.rs#L3188) |
+| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2300](src/main.rs#L2300) `Matcher::build`，[src/main.rs:2634](src/main.rs#L2634) `render` 过滤列表 |
+| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:3193](src/main.rs#L3193) |
 | 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动；头部一行「来源 · 时间 · 字数」是来源唯一的界面入口 |
 | 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | 行文案按「这一格放得下多少」填，见 [APPEARANCE.md](APPEARANCE.md) |
 | 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | 本轮起 `show_meta` 只管**行尾那一列**（时间 · 字数）；来源不再挤进行内，改在预览条头部那一行 |
@@ -59,7 +59,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Load Clipboard Only（不模拟 Ctrl+V） | `copy_only` | 粘贴 | |
 | SendKeys 逐字符打字出去 | `type_paste` | 粘贴 | 绕过禁用粘贴的窗口 |
 | 粘贴后补发回车 | `send_enter` | 粘贴 | Ditto 的 Quick Paste 送 Enter |
-| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:3154](src/main.rs#L3154) |
+| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:3159](src/main.rs#L3159) |
 | Multi Paste（多条按顺序贴完） | `paste_sequence` + `sequence_separator` | 粘贴 | Ctrl+单击加入，Enter 一次贴完 |
 | Send keys delay | `paste_delay_ms`（默认 60ms） | 粘贴 | |
 | Move To Top On Paste | `move_to_top_on_paste` | 粘贴 | |
@@ -241,6 +241,28 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 `.ico` 四档帧与 git 里那份逐帧 md5 全不相同（16/32/64/256 均 changed=True），确认换的是文件不是缓存。
 
 ## 版本
+
+### 0.1.13 之后（未发版、未装机）：把旗子挪到窄面板 / 米色底 / 光标行 / 200 宽上，量出一处真缺陷
+
+出图 17 → **19 档**（`marks_narrow` = 316 宽 + 三面旗，`marks_light` = 暖沙 + 旗子），像素门
+**19 张图 / 146 组断言 GATE=PASS**（上一段 17/70，空跑下限 60 → 110）。窄面板没事：旗子组按
+「离右边缘多远」写断言，480 和 316 量出来同一个偏移（57..15 / 41..16 / 24..15），正文让位 21/48/29px。
+**浅色主题那三面旗是看不见的**（真缺陷，用户碰得到）：暖沙 `dim` (125,116,97) 压在米绿底上，最浓墨点
+只有 2.69 对比；旗子颜色改成 `Theme.dark ? dim : text` 后 5.83~10.39，深色一个像素没动。
+判定 metric 从「中位墨色」换成「最浓那颗墨点」——📌 是空心轮廓字形，中位把每个抗锯齿像素都算成淡墨，
+冤枉了好旗子。control：`tools/mutate_flag_shots.py` 5 条变异（`just flag-controls`）+ 改颜色前的旧图
+`target/snapmarks_pre` 恰好红那三面旗 + 源码门 2 条（`just layout-controls`）。
+一次事故记进 [APPEARANCE.md](APPEARANCE.md)「一次事故」小节：两个 control run 共用同一份
+`target/main.rs.gate-backup` 互相踩，把产品修复覆盖成了变异态——harness 现在开 `O_EXCL` 锁，一次只许一个 run。
+`cargo test` 98 passed / 0 failed（加锁后重跑确认）。
+
+再往两档：`marks_sel`（光标压在那行三面旗上，`Palette.selection-foreground` 这支颜色从没被量过）、
+`marks_skinny`（200 宽 + 三面旗，那 42px 占面板 21%）。**画面都没事**：旗子位 480/316/200 三档
+是同一个「离右边缘 57..15」，选中行上旗子最浓墨点对选中蓝底 4.08~4.64。红的是**门自己两条**：
+`bands` 的「实心行」判据在光标格上判错（整格底色被当成文字，左边距量到 x=4），修完才发现
+`row_sel` 那一档对光标行的正文一直是半瞎的；`flag_glyphs` 的扫描窗按期望位收死，
+control 把旗子往右挪 8px 时那颗字直接掉出窗口、红在隔壁那条断言上。
+像素门 **21 张图 / 196 组断言 GATE=PASS**（空跑下限 110 → 160），`just flag-controls` 5 → **8 条**全红对了。
 
 ### 0.1.13（2026-10-25 发版）：把没拍过的屏拍下来，量出八处缺陷，其中两处是修上一处才露出来的
 
