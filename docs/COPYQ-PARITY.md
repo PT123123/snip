@@ -23,8 +23,8 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 |---|---|---|---|
 | 每个标签一份独立历史 | `tabs_enabled` + `tabs` | 标签与命令 | [src/config.rs:544](src/config.rs#L544) `tab_names`，[src/store.rs:87](src/store.rs#L87) `tab_file` |
 | 运行期切标签（不重启） | — | 主界面标签条 | [src/store.rs:172](src/store.rs#L172) `use_tab`：先落盘当前、再读目标 |
-| 记住上次停在哪个标签 | — | — | [src/main.rs:3101](src/main.rs#L3101) `read_active_tab`（`active-tab.txt`） |
-| Ctrl+Tab 循环 / Ctrl+1..9 直达 | — | 主界面 | [src/main.rs:3081](src/main.rs#L3081) `switch_tab` |
+| 记住上次停在哪个标签 | — | — | [src/main.rs:3150](src/main.rs#L3150) `read_active_tab`（`active-tab.txt`） |
+| Ctrl+Tab 循环 / Ctrl+1..9 直达 | — | 主界面 | [src/main.rs:3131](src/main.rs#L3131) `switch_tab` |
 | Move to tab（把一条挪进别的标签） | `tabs_enabled` | 右键 → 移入其他标签 | [src/store.rs:201](src/store.rs#L201) `move_to_tab`（换 id，避免跨标签撞号） |
 
 标签存成 `tabs/<名>.json`（默认标签仍是 `history.json`），图片位图共用 `img/` 目录不按标签分。
@@ -35,7 +35,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
 | 给条目写一条附注 | `notes_enabled` | 标签与命令 + 右键「写附注」 | [src/store.rs:599](src/store.rs#L599) `set_note`；`Entry.note` 落进 JSON，导出/备份都带上 |
-| 按标签筛选列表 | `tags_enabled`（Ditto 轮已有） | 主界面贴片 | [src/main.rs:3272](src/main.rs#L3272) `apply_tab_bar` 灌贴片行，[src/main.rs:2443](src/main.rs#L2443) `render` 按 `tag` 过滤 |
+| 按标签筛选列表 | `tags_enabled`（Ditto 轮已有） | 主界面贴片 | [src/main.rs:3291](src/main.rs#L3291) `apply_tab_bar` 灌贴片行，[src/main.rs:2491](src/main.rs#L2491) `render` 按 `tag` 过滤 |
 | Hide items（命中的这一屏不显示，但仍记录） | `hide_pattern` | 标签与命令 | [src/config.rs:562](src/config.rs#L562) `hides`；非法正则退化成子串 |
 
 ### 自动命令（CopyQ 的 Commands）
@@ -43,7 +43,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
 | 内容命中正则就自动跑一条命令 | `commands` | 标签与命令（多行框） | [src/config.rs:178](src/config.rs#L178) `ClipCommand::parse_line`，[src/config.rs:578](src/config.rs#L578) `auto_commands` |
-| 命令执行后不把这条存进历史（Remove） | `commands` 的 `remove` 旗标 | 标签与命令 | [src/main.rs:4955](src/main.rs#L4955) 捕获线程判 `remove` |
+| 命令执行后不把这条存进历史（Remove） | `commands` 的 `remove` 旗标 | 标签与命令 | [src/main.rs:5221](src/main.rs#L5221) 捕获线程判 `remove` |
 
 命令行格式 `名称|匹配正则|命令|旗标`（对应 CopyQ 的 command 文件），命令里的 `{}` 换成临时文件路径，
 沿用了 Ditto 轮 `on_copy_command` 的同一套「不把复制内容拼进命令行」约定；每条命令写自己的 `cmd-<n>.txt`，
@@ -54,7 +54,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 跳过被标记为私有的剪贴板 | `skip_excluded_formats` | 标签与命令 | [src/win32.rs:512](src/win32.rs#L512) `clipboard_marked_private`，[src/main.rs:4941](src/main.rs#L4941) 捕获线程整轮跳过 |
+| 跳过被标记为私有的剪贴板 | `skip_excluded_formats` | 标签与命令 | [src/win32.rs:512](src/win32.rs#L512) `clipboard_marked_private`，[src/main.rs:5207](src/main.rs#L5207) 捕获线程整轮跳过 |
 | 历史文件静态加密 | `encrypt_history` | 标签与命令 | [src/win32.rs:399](src/win32.rs#L399) `protect_bytes`（DPAPI，当前用户范围，零新依赖） |
 | 命令行控制常驻实例 | `cli_control` | 标签与命令 | [src/cli.rs:20](src/cli.rs#L20) `run_cli`，[src/config.rs:359](src/config.rs#L359) `send_ctl` |
 
@@ -71,19 +71,19 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 勾选多条一起动作（多选模式） | `multi_select` | 组织 | [src/main.rs:3483](src/main.rs#L3483) `toggle_multi`，搜索行的 ☑ [src/main.rs:1097](src/main.rs#L1097) |
-| 单击/空格勾选，Ctrl+A 全选当前一屏 | `multi_select` | — | [src/main.rs:3499](src/main.rs#L3499) `toggle_mark`、[src/main.rs:3519](src/main.rs#L3519) `mark_all` |
-| 复制选中（写剪贴板，不收起面板） | `multi_select` | — | [src/main.rs:3659](src/main.rs#L3659) `copy_marked` |
-| Merge into one item（多条并成一条） | `multi_select` | — | [src/main.rs:3633](src/main.rs#L3633) `merge_marked`，拼接走 [src/main.rs:2563](src/main.rs#L2563) `join_texts` |
-| 批量删除 | `multi_select`（+ `confirm_delete`） | — | [src/main.rs:3613](src/main.rs#L3613) `delete_ids` |
-| 撤销这次删除/合并 | — | — | [src/main.rs:3677](src/main.rs#L3677) `undo_last` + [src/store.rs:463](src/store.rs#L463) `detach`/`restore` |
+| 勾选多条一起动作（多选模式） | `multi_select` | 组织 | [src/main.rs:3533](src/main.rs#L3533) `toggle_multi`，搜索行的 ☑ [src/main.rs:3533](src/main.rs#L3533) |
+| 单击/空格勾选，Ctrl+A 全选当前一屏 | `multi_select` | — | [src/main.rs:3534](src/main.rs#L3534) `toggle_mark`、[src/main.rs:3549](src/main.rs#L3549) `mark_all` |
+| 复制选中（写剪贴板，不收起面板） | `multi_select` | — | [src/main.rs:3709](src/main.rs#L3709) `copy_marked` |
+| Merge into one item（多条并成一条） | `multi_select` | — | [src/main.rs:3683](src/main.rs#L3683) `merge_marked`，拼接走 [src/main.rs:2613](src/main.rs#L2613) `join_texts` |
+| 批量删除 | `multi_select`（+ `confirm_delete`） | — | [src/main.rs:3649](src/main.rs#L3649) `delete_ids` |
+| 撤销这次删除/合并 | — | — | [src/main.rs:3727](src/main.rs#L3727) `undo_last` + [src/store.rs:463](src/store.rs#L463) `detach`/`restore` |
 
 和 CopyQ 的差别说清楚：
 
 - **勾选名单是「这一轮的」**。退出多选（Esc 或「退出多选」）就清空；切标签也清空——名单和撤销快照记的都是
   id，跨标签留着会把另一个标签里的同序号条目当成目标。
 - **「全选」只勾当前看得见的那些行**（搜索/筛选后的结果），不是整份历史。看不见的条目被一起删掉是最难发现的事故。
-- **合并的顺序 = 勾选的先后**，不是列表顺序；分隔符沿用「序列分隔符」那一个设置（[src/main.rs:2553](src/main.rs#L2553) `sep_of`），
+- **合并的顺序 = 勾选的先后**，不是列表顺序；分隔符沿用「序列分隔符」那一个设置（[src/main.rs:2603](src/main.rs#L2603) `sep_of`），
   和粘贴序列粘出来的串完全一致——由 `join_texts_keeps_the_given_order_and_separator` 钉住。
 - **合并只搬文本**。剪贴板一次装不下一批位图，勾多条时一律按各条 `text` 拼接（图片条目拼进去的是
   「图片 800x600」这行描述，和 Ctrl+单击序列那套取舍一样）。

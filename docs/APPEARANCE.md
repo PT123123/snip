@@ -141,8 +141,8 @@
 - `preview_follows_the_cursor_not_the_change_event` — 预览条以前只挂在 `on_selection_changed`
   上，而 `current-changed` **只在下标真的变了才发**：删掉光标那条之后下标没动、内容换了，
   预览就把已经不存在的那条继续摆着。修法是界面自己记住下标（`App.cursor` +
-  [src/main.rs:3421](../src/main.rs#L3421) `remember_cursor`），`refresh()` 每次重刷都按它取
-  [src/main.rs:2301](../src/main.rs#L2301) `preview_target`，越界和负数都归 `None`。
+  [src/main.rs:3419](../src/main.rs#L3419) `remember_cursor`），`refresh()` 每次重刷都按它取
+  [src/main.rs:2332](../src/main.rs#L2332) `preview_target`，越界和负数都归 `None`。
   **这条的 control 第一次是空的**：把 `if cursor < 0 { return None; }` 那道 guard 删掉门照样绿，
   因为 `-1 as usize` 回绕成天文数字，`.get()` 一样给 `None`——guard 的**效果**在，但它已经不是
   那条 guard 了。换成旧代码的真实形状 `cursor.max(0)` 才红在预期那句（`left: Some(7)`）。
@@ -161,6 +161,41 @@
 而且**门空跑也算绿**——所以每条会读文件的门都要有一个「到底核了几条」的下限，
 `doc_line_anchors_still_point_at_their_symbols` 里那句 `checked > 35`（现核 47 个）就是把
 「正则没匹配上、于是零条通过」这种假绿挡在外面的下限。
+
+### 本轮新增：撑杆、幽灵列、出图通道、分隔线（四条源码门）+ 一条像素门
+
+- `stretch_rods_survive_because_no_layout_alignment` — Slint 的律：`HorizontalLayout` 只要写了
+  `alignment`（非默认 `stretch`），布局就不再拉伸子项，里面那根 `horizontal-stretch: 1` 的撑杆
+  当场失效。这条门把 `main.rs` 里每个带撑杆的 `HorizontalLayout` 挖出来（嵌套子布局整块跳过、
+  注释整行跳过，否则本文件里到处在解释这条规则的那些字会自己命中自己），要求里面一个
+  `alignment:` 都没有。下限 `checked >= 5`：解析漂了、一个布局都没认出来时，门不能算过。
+  **它是被五处实拍缺陷逼出来的**，见下面「无头出图」那一节。
+- `hidden_rail_gives_its_width_back` — 行尾那一列关掉时必须整格不声明。钉三件事：
+  `.slint` 里那一格前面有 `if root.has-rail`、这个开关从 AppWindow 接到了 ClipList、
+  Rust 灌的是 `rail_shown(s)`——也就是 `label_box` 用来决定减不减那 104px 的同一个谓词。
+  三条 needle 全部运行时 `concat` 拼出来（同一个教训），并核主锚点全文件只命中一次。
+- `snapshot_probe_stays_off_the_resident` — 无头出图那条通道本身。钉四件事：出图必须排在
+  `single::acquire()` 之前（排后面会把本机常驻实例顶掉，门全绿、常驻没了）、夹具必须落在
+  `std::env::temp_dir()` 而不是真实历史目录、`main()` 里必须真调用它、出图前必须核夹具行数。
+  四个 control 变异各拆一环。
+- `band_dividers_declare_their_y` — Slint 的另一条律：**浮在条带上的 1px 通栏细线不写 `y`
+  时落在条带竖直正中**，不贴顶。门把 `main.rs` 里每一层「自己有 `width: parent.width` +
+  `height: 1px`、且这层里没有嵌套 `Rectangle`」的元素挖出来，要求它显式写 `y`。
+  下限 `checked >= 4`：现文件里是导航区（`y: 5px`，唯一写对的那根）、多选栏、预览条、底栏四根。
+  设置页底栏那根不算——它是 VerticalLayout 的**布局项**，本来就占一行，不是浮层。
+- 三条门的 control 一起跑：`python tools/mutate_layout_gates.py`，九条源码变异
+  （两处把 `alignment: center` 塞回去、四处拆掉 rail 开关的任意一环、三处删掉分隔线的 `y: 0px`），
+  要求每一条都让对应的门红。
+  脚本自己带还原：跑完比对 `src/main.rs` 的字节和备份一致，不一致直接 `SystemExit`。
+  每条变异的锚点必须全文件命中恰好一次，否则跳过并记为「未验证」——第一版就是拿
+  `spacing: 6px;` 当锚点，结果它命中 4 次，变异会改到别处去，control 有效性直接作废。
+
+像素那一层不靠 `cargo test`：`python tools/measure_shots.py <PNG 目录>` 读无头出图落下来的
+PNG，把「搜索框占不占满一行」「行左边距是不是 12」「条带贴不贴左右边距」落在数字上，
+还量两样这条通道才看得见东西：每根通栏分隔线的 `y`（必须贴在条带顶上）和列表视口的高度
+（282px，就是「一屏几条」那道算术的分母）。
+有条断言红就 `GATE=FAIL` 并打印每一条的实测值。为什么单独一个脚本：`cargo test` 里读不了
+PNG（要引图像解码依赖，而这个依赖只有出图那侧已经有），而且门的输出要能直接抄进文档。
 
 ## 主界面结构
 
@@ -187,7 +222,7 @@
   光标行（`Palette.selection-background` + 左侧 2px 通高竖条）、悬停行（`hover`）、
   进序列（`seq`）、待确认删除（`danger`）。槽位高度严格等于 `row-height`，上下不能加
   padding——`ClipList` 的滚动定位数学是「下标 × 行高」。
-- **行高只有一份公式**：[src/main.rs:2349](../src/main.rs#L2349) 的 `row_height_px(lines, rail, thumb)`
+- **行高只有一份公式**：[src/main.rs:2380](../src/main.rs#L2380) 的 `row_height_px(lines, rail, thumb)`
   由 Rust 算好灌进 `.slint` 的 `ClipList.row-height`（[src/main.rs:119](../src/main.rs#L119)），
   界面侧不再自己拼 `max()`。一轮之内 56px → 26px（开列 30px）的依据是：单行内容只需要
   一个 20px 视觉行，上下各 3px 就够喘气；以前那 56px 是「内容 + 次要文字」两行叠出来的。
@@ -195,7 +230,7 @@
   （缩略图 40px + 上下各 2px）。`has-image` 也来自设置里的 `store_images` 而不是当前模型，
   因为行高跟着模型抖会让「下标 × 行高」的数学失效。
 - **行尾那一列（rail）**：[src/main.rs:323](../src/main.rs#L323) 起，右对齐、定宽
-  `ROW_RAIL_W` = 104px（[src/main.rs:2362](../src/main.rs#L2362)，`.slint` 侧那份是
+  `ROW_RAIL_W` = 104px（[src/main.rs:2375](../src/main.rs#L2375)，`.slint` 侧那份是
   `RowLayout.rail-w`，`row_height_and_label_box_agree_with_slint` 钉住两边同数），
   内容是 `人类可读时间 · 字数`，字号沿用次要文字的 0.78rem、颜色 `dim`。
   时间的短说法在 `human_age_compact`（「刚刚 / 3分 / 2小时 / 3天」）。
@@ -203,7 +238,7 @@
   （见下面 `preview_header_is_the_only_home_for_source`），标签本来就有贴片那行筛选，
   附注走右键「写附注」。挤进 104px 只会把内容列吃掉。代价写在门里：
   内容列容量 = 面板宽 − 24（左右内边距）− 24（状态标记）− 40（缩略图，开着时）− 104（这一列）。
-- **预览条头部那一行**：[src/main.rs:2311](../src/main.rs#L2311) 的 `preview_meta` 画
+- **预览条头部那一行**：[src/main.rs:2342](../src/main.rs#L2342) 的 `preview_meta` 画
   「来源 · 时间 · 字数」，占 18px，全文从 y=24px 起。它**不受「行尾显示时间与字数」开关管**：
   那一列被关掉时，这里更得看得见来源。空来源（手动新建的片段、0.1.x 老历史文件没这个字段）
   说成「未知来源」，不画成「来源 」那种半个控件。
@@ -219,7 +254,7 @@
   在有图片的行和其余行之间不齐，换来的是行首不再有莫名的框。类型筛选仍走贴片那一行。
 - **状态标记在行尾、列的右边**：📌 置顶 / ✚ 进序列 / ✔ 已粘贴 以前塞在内容最前面，几面小旗子
   会把内容挤掉半截；现在最右一排是状态，次右才是时间/字数。
-- **搜索框是画得出边的直角框**：[src/main.rs:398](../src/main.rs#L398) 的 `SearchField`
+- **搜索框是画得出边的直角框**：[src/main.rs:408](../src/main.rs#L408) 的 `SearchField`
   用 `field` 铺底 + 1px `border` 描边，聚焦时整圈描边换强调色；不写圆角、不铺色带。
   中间那一版（0.1.9）把它收成「透明底 + 底部一条 1px 线」，装机后用户的原话是
   「主界面怎么没看到搜索框了」——量出来 `field`/`bg` 只有 1.02–1.08、`border`/`bg` 只有
@@ -230,14 +265,14 @@
   （[src/main.rs:2140](../src/main.rs#L2140) 的托盘菜单项「选项…」、处理函数在
   [src/main.rs:4843](../src/main.rs#L4843)）。
   `AppWindow` 的 `open-settings` 回调留着，只是主界面里再没有触发它的元素。
-- **行文案按容量填，不按源文本行数填**：`make_label`（[src/main.rs:2402](../src/main.rs#L2402)）
-  用 `label_box()`（[src/main.rs:2369](../src/main.rs#L2369)）算出「这一格能给
+- **行文案按容量填，不按源文本行数填**：`make_label`（[src/main.rs:2450](../src/main.rs#L2450)）
+  用 `label_box()`（[src/main.rs:2400](../src/main.rs#L2400)）算出「这一格能给
   文字用多少像素宽 × 几个视觉行」，贪心把内容塞满才打省略号。以前是取前 `clip_lines` 行，
   第一行很短的条目（地址、标题、代码片段首行）行里空着一大半却已经挂了「…」。
   字宽是估算（CJK/全角 1em、其余 0.55em），**`label_box` 里的常数必须跟 `.slint` 的
   ClipList 布局同步**：列表通栏（左右 0）、行内左右各 12px、行尾状态标记预留 24、
-  行尾列预留 `ROW_RAIL_W`（[src/main.rs:2362](../src/main.rs#L2362)）= 104、缩略图 40、
-  槽位高走 `row_height_px`（[src/main.rs:2349](../src/main.rs#L2349)）、行不缩进。
+  行尾列预留 `ROW_RAIL_W`（[src/main.rs:2403](../src/main.rs#L2403)）= 104、缩略图 40、
+  槽位高走 `row_height_px`（[src/main.rs:2380](../src/main.rs#L2380)）、行不缩进。
   视觉行按 20px 估，宁可少填一行也不给 Slint 留硬裁的机会。
   这一轮之后**次要文字不再吃掉一个视觉行**（它就在行尾那一列里），所以容量就是
   `clip_lines` 本身；`rail_costs_width_not_height` 把这条钉住。
@@ -282,8 +317,8 @@
 
 | 位置 | 来源 | 接线 |
 | --- | --- | --- |
-| 窗口 / 标题栏 / Alt-Tab | `assets/app-icon.png`（256） | [src/main.rs:919](../src/main.rs#L919) `icon: @image-url(...)` |
-| 系统托盘 | `assets/tray-icon.png`（64） | [src/main.rs:2111](../src/main.rs#L2111) `TrayIcon` 的 `icon` |
+| 窗口 / 标题栏 / Alt-Tab | `assets/app-icon.png`（256） | [src/main.rs:933](../src/main.rs#L933) `icon: @image-url(...)` |
+| 系统托盘 | `assets/tray-icon.png`（64） | [src/main.rs:2139](../src/main.rs#L2139) `TrayIcon` 的 `icon` |
 | 任务栏 / 资源管理器 / **任务管理器** | `assets/app.ico`（16~256 十帧） | [snip.rc:14](snip.rc#L14) `IDI_APP_ICON ICON` → build.rs 调 rc.exe 编进 PE 资源 |
 
 Slint 那两份是**编译期**塞进二进制的，PE 那份是链接期塞进去的——所以只换 PNG 不出
@@ -353,7 +388,7 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 托盘菜单不跟 snip 的主题走，得单独钉一次。Slint 的 `SystemTrayIcon` 把菜单交给 winit
 后端，再由 muda 0.19.3 调原生 `TrackPopupMenu` 画出来（`Cargo.lock` 里锁的是 muda 0.19.3，
 `platform_impl/windows/mod.rs` 里能看到 `MENUITEMINFOW` / `TrackPopupMenu`）。也就是说
-[src/main.rs:2126](../src/main.rs#L2126) 那段 `Menu { MenuItem { … } }` 声明的只有标题和回调，
+[src/main.rs:2158](../src/main.rs#L2158) 那段 `Menu { MenuItem { … } }` 声明的只有标题和回调，
 那份 HMENU 是系统画的，`apply_theme_all` 灌的 Slint 颜色变量一个都到不了它。
 
 真正的开关挂在**进程**身上：uxtheme 的 `SetPreferredAppMode`（导出**序数 135**，
@@ -362,7 +397,7 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 （[src/win32.rs:525](src/win32.rs#L525)）。136 不调的话，已经建好的 HMENU 还带着旧的绘制
 缓存，要等下次进程启动才变——所以运行期切主题必须连着刷一次。
 
-接线只有一个点：[src/main.rs:2800](../src/main.rs#L2800) 的 `apply_theme_all` 末尾按
+接线只有一个点：[src/main.rs:2850](../src/main.rs#L2850) 的 `apply_theme_all` 末尾按
 `THEMES[idx].dark` 调 `win32::set_native_menus_dark`。这条路径同时覆盖启动
 （[src/main.rs:4183](../src/main.rs#L4183)，在托盘创建之前）和运行期切主题
 （[src/main.rs:4758](../src/main.rs#L4758)），所以 8 套深色主题下菜单是黑的；选「暖沙」
@@ -376,9 +411,13 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 
 ## 验证边界
 
-`cargo test`（87 项）+ `cargo build --release`（零 warning）+ `tools/live_smoke.ps1` 真跑门
-（面板 show/hide/重开、进程活着、WER 无崩溃事件）都过，但这些门**看不见像素**：
-布局的实际观感和菜单的底色只能靠人打开面板/右键托盘看。（live_smoke 最近一次是 `0.1.11`
+`cargo test`（91 项）+ `cargo build --release`（零 warning）+ `tools/live_smoke.ps1` 真跑门
+（面板 show/hide/重开、进程活着、WER 无崩溃事件）都过。这些门以前**看不见像素**，
+所以布局的实际观感只能靠人打开面板看——这一轮把那条路开出来了：程序自己把画面画进
+像素缓冲（`SNIP_SNAPSHOT=<目录>`，见下一节），`tools/measure_shots.py` 量 PNG。
+**现在还剩两样东西量不到**：菜单/托盘这类原生弹出物的底色（不走 Slint 渲染，快照里没有），
+以及「好看吗」——像素门只保证边和底不是同色、内容贴不贴边距。
+（live_smoke 最近一次是 `0.1.11`
 发版这轮跑的，`GATE=PASS`；它会顶掉本机常驻实例，所以排在装机之前——跑完要立刻把新包起起来，
 别让这台机器剩 0 个实例。）
 
@@ -441,6 +480,8 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
 - 行数是真的算出来的，不是「看着变多了」：360 高的窗口扣掉搜索行 46 + 底栏 26 剩 288px，
   单行条目从 `288/56 = 5` 条变成 `288/26 = 11` 条；开着行尾列（30px）是 9 条。
   这条数由 `row_height_and_label_box_agree_with_slint` 钉住「至少多 4 条」。
+  **那个 11 后来被像素推翻了**：288 这个分母是「窗口高减两个常式」，没减导航区下面那 6px 留白带，
+  视口实测 282px（列表从 y=52 到 y=333），`282/26 = 10`。见下面「一屏几条：分母从算的换成量的」。
 - 新门真跑过 control，而且**第一次是假绿**：`sed` 把 `.slint` 的 `rail-w: 104.0` 改成 `112.0`
   之后门照样过——因为门的字面量 needle 就长在 `include_str!` 读的那份文件里，它匹配到了自己。
   改成运行时 `concat` 拼锚点 + 补一条「锚点全文件只命中一次」的伴生门，再跑同一个 control
@@ -475,6 +516,161 @@ py tools/make_icon.py assets     # 或 uv run --with pillow python tools/make_ic
   上面那些观感问题还得人打开面板看一眼才算有据。
   Slint 1.18.1 的 `Window::take_snapshot()` 理论上能开一条无头出图的路，
   本轮没有验证它能不能吃到软件渲染器的真实像素，记在这里当作下一步。
+  —— **下一轮开出来了**，而且正是靠它把这四处「门全绿时的缺陷」判红的：
+  见最后那一节「无头出图通道」。
 - 设计输入里的第 4 项（搜索结果把命中片段高亮回显）**没做**：查过 Slint 1.18.1 的 `Text`
   没有富文本/markup 接口，一段文字里高亮子串得手切成多个 `Text`，行高公式和省略号逻辑要跟着重写，
   成本和本轮其余三条不在一个量级。这条留给单独一轮，不硬塞。
+
+## 本轮（无头出图通道：像素量出来的版式缺陷）
+
+### 通道怎么用
+
+```
+SNIP_SNAPSHOT=<目录> target/release/snip.exe   # 九档 PNG 落进 <目录>，每档打印一行 SHOT
+python tools/measure_shots.py <目录>           # 像素门：GATE=PASS / GATE=FAIL + 每条实测值
+python tools/mutate_layout_gates.py            # 两条源码门的 control，六条变异都得让门红
+```
+
+每一条设置都是踩出来的：
+
+- 出图跑在 `single::acquire()` **之前**。排在交接后面的话，这条通道会把本机 0.1.11 的
+  常驻实例顶掉——门全绿、常驻没了。钉它的是 `snapshot_probe_stays_off_the_resident`
+  （四个 control 变异：次序对调 / 夹具落回真实目录 / `main()` 里不再调用 / 删掉行数核对）。
+- 夹具落在 `std::env::temp_dir()/snip-snapshot-<pid>`，用 `Store::import_json` 整份写进去，
+  跑完删掉。真实历史目录一个字节不动，PNG 里的文字全是编的。
+  走 `import_json` 而不是 `insert_manual` + `set_ts`：后者只存在于 `cfg(test)`，
+  而这段要在 release 二进制里跑。
+- `take_snapshot()` 在窗口没有尺寸时返回 `invalid size`，所以取证把面板钉死成 480×360
+  （`SNAP_W`/`SNAP_H`，不跟本机配置走），再按档只改一个开关。宽度 480 是 `label_box` 里
+  算省略号用的同一个数，高度 360 是「一屏几条」那道算术里的同一个数——拍的和跑的不是同一块地方，
+  量出来的截断位置和行数就都是假的。
+  软件渲染器（`i-slint-renderer-software`）吃得下来，画面离屏生成，桌面上不会闪一下。
+- 每档只改一个开关，两档之间的差才是这一档的证据。`rail_on` 是**开**不是关：
+  本机实际设置里行尾列是关的，拿「关掉它」当对照组会跟 default 长得一模一样，等于没拍。
+- 出图前核 `shown == FIXTURE_ROWS`（9 行）。本机设置里只要有一条匹配到取证文本的「隐藏命中」
+  正则，行就会少，量到的行高只代表剩下的那几条——这时直接拒绝出图，而不是拍一张看不出来的图。
+
+九档：`default` `rail_on` `img_on` `preview_on` `lines3` `light` `multi_on` `undo_bar` `narrow`。
+
+### 量到的数字（480×360 夹具，narrow 档 316×360）
+
+| 档 | 搜索框 | 文字带起点差 | 行左边距 | 行尾列右边缘 |
+|---|---|---|---|---|
+| default | 460px（96%） | 25 / 26 / 27 | 12 | — |
+| rail_on | 460px（96%） | 29 / 30 / 31 | 12 | x=467（离右 13px） |
+| img_on | 460px（96%） | 43 / 44 / 45 | 缩略图顶在 x=12 | — |
+| preview_on | 460px（96%） | 25 / 26 / 27 | 12 | — |
+| lines3 | 460px（96%） | 60 / 66 / 73（多行档不核这一列） | 12 | — |
+| multi_on | 460px（96%） | 25 / 26 / 27 | 39 | — |
+| narrow | 304px（96%） | 25 / 26 / 27 | 12 | — |
+
+「文字带起点差」是相邻两条文字带起点的差，不是槽位高：槽位 26px，字只占 12~13px，
+所以量出来在 25~27 之间抖，门按 ±2 收。搜索框那一列证明 96% 这个比例跟面板宽无关
+（480 和 316 两档都是 96%），也就是框真的在吃 stretch。
+`multi_on` 的 39 = 内边距 12 + 勾选框 18 + 间距 9，和 Rust 的 `ROW_CHECK_W` 是同一个数。
+同一批图里还量了通栏分隔线的 y 和列表视口：视口 282px（y=52..333），
+`282 // 26 = 10`、`282 // 30 = 9`、`282 // 44 = 6`、`282 // 66 = 4`——就是下面「一屏几条」那一节的四个数。
+
+### 修掉的五处（同一个原因）
+
+`HorizontalLayout` 只要写了 `alignment`（非默认 `stretch`），布局就不再拉伸子项，
+里面那根 `horizontal-stretch: 1` 的撑杆当场塌成 0。
+
+| 位置 | 修前（像素实测） | 修后 |
+|---|---|---|
+| 搜索行 | 框横跨 8% 面板宽，飘在中间 | 96% |
+| 列表行 | 短行整组居中（文字从 x=124 才开始）、行尾列跟着离开右边缘 | 文字 x=12 |
+| 多选栏 | 内容 x=27..453，左右各余 27/26（对称=居中），「退出多选」没贴右边缘 | x=9..471 |
+| 撤销条 | 2px 强调色竖条跑到 x=239，文字从 x=138 起 | 竖条 x=0..1、文字 x=8 起 |
+| 设置页主题卡的色块行 | 「深/浅」和 ✓ 不贴右边缘 | 撑杆吃满 |
+
+前四处是 0.1.11 装机之后靠这条通道判红的——那时 `cargo test` 87 条全绿。
+第五处是补完前四处之后 `stretch_rods` 那条源码门自己抓出来的：它不看像素，
+说明这条律已经能从「看图」降级成「看码」，下次谁再写回去，`cargo test` 当场红。
+
+### 另一处：行尾列的幽灵宽度
+
+行尾那一列（rail）以前是**无条件**声明的 `Rectangle { width: 104px }`，而 Rust 的
+`label_box` 只在列开着时才减这 104px。于是列关掉时长行以为自己还有全宽，
+折成第二个视觉行压到下一行的槽位上——「下标 × 行高」的滚动定位跟着错行。
+像素证据（`multi_on`）：置顶那条在 x=318 就换行，右边还空着 127px；行距量出
+`[25, 26, 27, 34]`，那个 34 就是被撑高的那一行。
+修法是 `if root.has-rail : Rectangle`——整格**不声明**，不是留个 0 宽：
+布局里只要挂着子项，`spacing: 9px` 照样算，内容列白白少一格（缩略图那一格上一轮踩过同一个坑）。
+修完行距回到 `[25, 26, 27]`，钉它的是 `hidden_rail_gives_its_width_back`。
+
+### 最后一组三处：不写 y 的通栏细线落在条带正中
+
+上面两组讲的是「子项和格位怎么摆」，这一组讲的是线本身：**浮在条带 `Rectangle` 上的
+1px 细线不写 `y` 时，不会贴在条带顶上，而是落在条带的竖直中间**。同一个文件里四根线，
+写对的那根正好当对照组：
+
+| 那根线 | 条带占的 y | 设计要的位置 | 实拍 | 差多少 |
+|---|---|---|---|---|
+| 导航区和列表之间 | 46..51（6px 留白带） | y=51 | y=51 ✓ | 0，就因为它写了 `y: 5px` |
+| 底栏顶 | 334..359（26px） | y=334 | y=347 | +13 = 正中 |
+| 多选栏顶 | 300..333（34px） | y=300 | y=317 | +17 = 正中 |
+| 预览条顶 | 230..333（104px） | y=230 | y=282 | +52 = 正中 |
+
+底栏那根最糟：它从「N 条 · 已复制」和版本号的字中间划过去（那行字实测占 y=343..351，
+线在 347，正压在字形腰上）。预览条那根切进正文第一行。改法就是三处补 `y: 0px;`。
+
+顺带抓出**取证脚本自己的一次空跑**：多选栏那条带原来按「整行 70% 都不是底色」认条带，
+而带子里只有上下两道边框够宽，中间那些行只有 10 个像素（按钮的竖边）——它认到的「条带」
+其实是那根飘到正中的线，所以这条测量**在缺陷图上照样绿**。改成「这一行有没有墨」认
+（≥3 个非底色像素，允许 2px 的缝）之后：修好的图里条带认成 y=300..323、内容 x=9..471；
+缺陷图里同一条认成 x=0..479（那根通栏线冒充内容顶到两边），红在右余量那一条。
+
+两道门：源码侧 `band_dividers_declare_their_y`（查四根线，删任一处 `y` 就红，
+三条变异各拆一根）；像素侧 `DIVIDERS` 表钉每一档该有哪些分隔线的 y
+（default/rail_on/img_on/lines3/narrow/undo_bar = `[334]`、preview_on = `[230, 334]`、
+multi_on = `[300, 334]`）。control 是 `target/snapshots-line-centered/`
+（把三处 `y` 删掉重出的 480×360 一批），`target/pixels_line_centered_control.log` 10 条红。
+
+### 一屏几条：分母从算的换成量的
+
+0.1.11 那一节写「一屏 5 条 → 11 条（开列 9 条）」，那条算术是 `(360 − 46 − 26) / 26 = 11.1`。
+像素量下来视口不是 288：导航区下面那根线在 y=51（第一行从 52 起），底栏的线在 y=334，
+**视口 282px**。`360 − 46` 少减了导航区下面那 6px 留白带，而那 6px 正好把 10.8 顶成 11.1。
+
+按 282 算：单行 10 条整槽（第 11 条的字形还在视口里，槽位底被裁 4px）、开列 9 条、
+带图 6 条、三行 4 条。`LIST_VIEWPORT_H` 把这个数写成一个常量（只在测试里用，
+所以标了 `cfg(test)`，不进二进制），Rust 的算术门和 `measure_shots.py` 都按它核：
+像素侧那句断言是「视口量出来 Npx，和 Rust 里那套算术的 282 不是同一个数」。
+
+### 判红过程中，量像素的脚本自己错过的几次
+
+写下来免得下次重踩——这些都不是产品缺陷，是取证工具的毛病：
+
+- 墨迹阈值 18 会把预览条自己的填充当成字（底色和面板底差 22），抬到 40 之后才只认字形。
+- 扫描从 x=56 起会把短标签整条漏掉，只剩行尾列，行距跟着假抖；不带缩略图的那几档必须整宽扫。
+- 反过来，带缩略图的那档必须只扫标签列，否则 40px 的图块会把上下两行粘成一条。
+- 选中行外面那一圈 1px 描边在 x=0 和 x=479 各留一根竖线，两条选中行相邻时会被它粘成
+  一条 53px 的「高带」。现在扫描右边界收到 `w-2`，且整行 90% 以上都是墨的行不算文字带。
+- 撤销条末尾的 `×` 是裸字形，在自己的按钮框里还留 ~10px 空隙，所以右边缘断言只能收到 24px，
+  不能跟左边距一样收死；带边框的按钮会顶到 x=471。
+- 加了「条带内容左右余量对称 = 整组飘在中间」这条自以为聪明的断言之后，它**在修好的图上红了**：
+  一条正常贴边的条带本来就是左右各余 8~9px。删掉，只留「左 ≤14 / 右 ≤24」两条。
+
+### 四份 control 目录（证明像素门会红）
+
+| 目录 | 里面是什么 | 跑出来的结果 |
+|---|---|---|
+| `target/snapshots-before-fix/` | 0.1.11 装机那版（四处 `alignment` + 幽灵列都还在） | 53 条红 |
+| `target/snapshots-bar-centered/` | 只修了撤销条、多选栏还没修 | 条带 x=27..453 两条红 + 行距 34 一条红 |
+| `target/snapshots-rail-ghost/` | 多选栏修完、行尾列还无条件占位 | 只红一条：行距 `[25,26,27,34]` |
+| `target/snapshots-line-centered/` | 行尾列修完、三根分隔线还没写 `y`（480×360） | 10 条红：每一档的 `[334]` 都找不到，multi_on 认到 `[317]` |
+| `target/snapshots/` | 本轮全部改完 | `GATE=PASS`，rc=0 |
+
+`diff` 只重判变化那几档，所以每改一处都要重新出一批图、并把上一批留成 control——
+不然「GATE=PASS」可能只是门在量一张旧图。
+
+### 没拿到的
+
+- 像素门量的是 480×360 的夹具屏——和真实面板同一尺寸，但**不是真窗口**：圆角、系统阴影、
+  DPI 缩放都不是软件渲染器画出来的那一份，`narrow` 档只证明 96% 这个比例不随宽度变。
+- `light` 档出了图但没写断言：所有阈值按深色底的中位亮度算，浅色那套得另起一组数。
+- 菜单、托盘这类原生弹出物不走 Slint 渲染，快照里根本没有它们——那部分还是只能人眼。
+- **本轮没装机、没出包、没 bump 版本**：0.1.11 仍是本机常驻，这三组九处修的是工作树里的代码。
+  真窗口打开来长什么样，还是要人点开面板看一眼；装机/发版要先点头。

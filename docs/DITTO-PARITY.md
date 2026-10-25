@@ -27,7 +27,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4075](src/main.rs#L4075) `grab_image` |
+| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4125](src/main.rs#L4125) `grab_image` |
 | 记录复制的文件（CF_HDROP） | `store_files` | 捕获 | [src/store.rs:319](src/store.rs#L319) `add_files` |
 | Ignore Duplicates（重复项上移而非新增） | `keep_duplicates` | 捕获 | `src/store.rs` `add()` 的去重分支，受 `Policy::keep_duplicates` 控制 |
 | Ignore Consecutive Duplicates | `keep_back_to_back_duplicates` | 捕获 | 同上，`Policy::keep_back_to_back` |
@@ -35,17 +35,17 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:4932](src/main.rs#L4932) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:4866](src/main.rs#L4866) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2132](src/main.rs#L2132) |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5198](src/main.rs#L5198) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:4954](src/main.rs#L4954) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2150](src/main.rs#L2150) |
 | 每条目显示来源程序 | `source` 字段 + 预览条头部 | 显示与搜索 | 实测抓到 `source: "chatgpt"`；行内不再显示，入口是底部预览窗格那一行 |
-| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3044](src/main.rs#L3044) `run_on_copy` |
+| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3094](src/main.rs#L3094) `run_on_copy` |
 
 ### 显示与搜索（对应 Ditto 的主窗口）
 
 | Ditto 功能 | snip 开关 | 标签页 | 备注 |
 |---|---|---|---|
-| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2246](src/main.rs#L2246) `Matcher::build`，[src/main.rs:2443](src/main.rs#L2443) `render` 过滤列表 |
-| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:2993](src/main.rs#L2993) |
+| Case sensitive / Regex search | `search_regex` / `search_prefix` | 显示与搜索 | [src/main.rs:2269](src/main.rs#L2269) `Matcher::build`，[src/main.rs:2491](src/main.rs#L2491) `render` 过滤列表 |
+| 粘贴后保留搜索词（连着贴） | `keep_search_after_paste` | 显示与搜索 | [src/main.rs:3043](src/main.rs#L3043) |
 | 底部预览窗格 | `preview_pane` | 显示与搜索 | 走只读 `TextEdit`，自带换行与滚动；头部一行「来源 · 时间 · 字数」是来源唯一的界面入口 |
 | 按列宽显示几行内容 | `clip_lines`（1..8） | 显示与搜索 | 行文案按「这一格放得下多少」填，见 [APPEARANCE.md](APPEARANCE.md) |
 | 显示来源/时间/粘贴次数 | `show_meta` / `show_paste_mark` | 显示与搜索 | 本轮起 `show_meta` 只管**行尾那一列**（时间 · 字数）；来源不再挤进行内，改在预览条头部那一行 |
@@ -59,7 +59,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Load Clipboard Only（不模拟 Ctrl+V） | `copy_only` | 粘贴 | |
 | SendKeys 逐字符打字出去 | `type_paste` | 粘贴 | 绕过禁用粘贴的窗口 |
 | 粘贴后补发回车 | `send_enter` | 粘贴 | Ditto 的 Quick Paste 送 Enter |
-| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:2959](src/main.rs#L2959) |
+| Save / Restore Clipboard（贴完还原原内容） | `restore_clipboard` | 粘贴 | [src/main.rs:3009](src/main.rs#L3009) |
 | Multi Paste（多条按顺序贴完） | `paste_sequence` + `sequence_separator` | 粘贴 | Ctrl+单击加入，Enter 一次贴完 |
 | Send keys delay | `paste_delay_ms`（默认 60ms） | 粘贴 | |
 | Move To Top On Paste | `move_to_top_on_paste` | 粘贴 | |
@@ -236,6 +236,48 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ## 版本
 
+### 工作树（未发版，2026-10-25）：开了一条无头出图通道，量出三组版式缺陷（九处界面位置）
+
+0.1.11 那一节末尾写的「像素观感本轮仍然无证据」这一轮还上了。本机不许脚本截屏/点桌面 UI，
+所以让程序自己画：`SNIP_SNAPSHOT=<目录> snip.exe` 用 `Window::take_snapshot()` 把九档画面
+画进像素缓冲再落 PNG，`tools/measure_shots.py` 只负责量。**87 条 `cargo test` 全绿的代码，
+在这条通道下判红 53 条。**
+
+- 五处同一个原因：`.slint` 的 `HorizontalLayout` 写了 `alignment: center`，Slint 就不再拉伸子项，
+  `horizontal-stretch: 1` 的撑杆当场塌成 0。搜索行（框只横跨 8% 面板宽）、列表行（短行整组居中、
+  文字从 x=124 才开始）、多选栏（内容 x=27..453，左右各余 27/26）、撤销条（2px 竖条跑到 x=239）、
+  设置页主题卡色块行——最后一处不是看出来的，是补完前四处之后新加的源码门
+  `stretch_rods_survive_because_no_layout_alignment` 自己抓的。
+- 一处只有像素能看到的真 bug：行尾那一列以前**无条件**占 104px，而 `label_box` 只在列开着时
+  才减它。列关掉时长行以为自己还有全宽 → 折成第二个视觉行压到下一行槽位上 →
+  「下标 × 行高」的滚动定位错行。实测：置顶那条在 x=318 就换行、右边还空 127px，行距
+  `[25, 26, 27, 34]`。改成 `if root.has-rail : Rectangle`（整格不声明，不是留 0 宽），
+  钉它的是 `hidden_rail_gives_its_width_back`；修完行距回到 `[25, 26, 27]`。
+- 第三组是三处，Slint 的另一条律：**浮在条带 `Rectangle` 上的 1px 通栏细线不写 `y`，会落在条带的
+  竖直中间**，不贴顶。三处全中：底栏的线在 y=347（带子 334..359，正从「N 条 · 已复制」和
+  版本号那行字中间划过去）、多选栏在 317（带子 300..333）、预览条在 282（带子 230..333，
+  切进正文第一行）；只有导航区下面那根写了 `y: 5px`，它落在设计要的 y=51。三处补 `y: 0px;`，
+  门是 `band_dividers_declare_their_y`（源码侧，四根线）+ `measure_shots.py` 的 `DIVIDERS` 表
+  （像素侧，逐档钉 `[334]` / `[230,334]` / `[300,334]`），control 是 `target/snapshots-line-centered/`。
+- 一条取证脚本自己的空跑也是这一处暴露的：多选栏的条带原本按「整行 70% 都不是底色」认，
+  而带子里只有上下两道边框够宽——它认到的其实是那根飘到正中的线，**缺陷图上照样绿**。
+  改成按「这一行有没有墨」认之后，修好的图认到条带 y=300..323、内容 x=9..471。
+- **更正上一节的一个数**：0.1.11 写「一屏 5 条 → 11 条」，那条算术的分母是 `360 − 46 − 26 = 288`，
+  少减了导航区下面那 6px 留白带。像素量下来列表视口是 **282px**（线在 y=51 和 y=334），
+  `282 // 26 = 10`——单行是 10 条整槽（第 11 条的字形还在，槽位底被裁 4px），开列 9 条没变，
+  带图 6 条、三行 4 条。这个数现在写成一个常量 `LIST_VIEWPORT_H`，Rust 的算术门和像素门共用它。
+- 量到的数：单行槽位 26px 里文字带起点差 25/26/27，开列 29/30/31，图片行 43/44/45，
+  三行档 60/66/73；搜索框 96% 面板宽且与宽度无关（480 与 316 两档同比例）；
+  行左边距 12px；行尾列右边缘离右 13px；多选态文字起点 39px = 内边距 12 + 勾选框 18 + 间距 9。
+- 通道本身也被门钉住：`snapshot_probe_stays_off_the_resident`（出图必须排在
+  `single::acquire()` 之前、夹具必须落在临时目录、必须核夹具行数），四个 control 变异。
+- 测试：`cargo test` = **91 passed / 0 failed**（87 → +2 条源码门 +1 条通道门 +1 条分隔线门），
+  `cargo build --release` 零 warning，`tools/measure_shots.py target/snapshots` = `GATE=PASS`。
+  四份留底的 control 目录（0.1.11 版 53 条红 / 只修撤销条 3 条红 / 幽灵列还在 1 条红 /
+  分隔线还没写 `y` 的 10 条红），源码侧九条变异 control 全红。
+- **没装机、没出包、没 bump 版本**：0.1.11 仍是本机常驻，这三组九处改的是工作树里的代码。
+  数字与踩坑记录见 [APPEARANCE.md](APPEARANCE.md) 的「无头出图通道」一节。
+
 ### 0.1.11（2026-10-25 发版）：紧凑行 + 行尾列 + 撤销条自己收
 
 设计输入查的是命令面板/启动器那一类界面和两条老原则（Rams「尽可能少的设计」、
@@ -246,6 +288,8 @@ NN/g 用留白与对齐表达层级 + 瞬时反馈走渐进披露），落到这
   ↔ `.slint` 的 `RowLayout.rail-w`），只留「时间 · 字数」；标签走贴片筛选，
   来源挪到**预览条头部那一行**（`preview_meta`）。单行行高 26px（开列 30px），
   有图片下限 44px。一屏 **5 条 → 11 条**（开列 9 条）。
+  ——**这个 11 是算错的**：分母用了 `360 − 46 − 26 = 288`，少减导航区下面那 6px 留白带；
+  像素量出来视口 282px，整槽是 10 条。更正写在上面那一节。
 - 来源那一处不是原计划：文档先写了「预览面板和右键菜单看得见」，回代码里查发现两处都没画，
   等于这轮把来源彻底弄丢了——补了预览条头部一行 + 一条门钉住它的形状和「未知来源」。
 - 行高公式从 `.slint` 挪进 Rust 的 `row_height_px()`，界面只吃灌进来的值——
