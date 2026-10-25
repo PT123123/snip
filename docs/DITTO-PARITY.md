@@ -242,7 +242,7 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ## 版本
 
-### 0.1.13 之后（未发版、未装机）：把旗子挪到窄面板 / 米色底 / 光标行 / 200 宽上，量出一处真缺陷
+### 0.1.14（2026-10-25 发版）：把旗子挪到窄面板 / 米色底 / 光标行 / 200 宽上，量出一处真缺陷
 
 出图 17 → **19 档**（`marks_narrow` = 316 宽 + 三面旗，`marks_light` = 暖沙 + 旗子），像素门
 **19 张图 / 146 组断言 GATE=PASS**（上一段 17/70，空跑下限 60 → 110）。窄面板没事：旗子组按
@@ -263,6 +263,50 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 `row_sel` 那一档对光标行的正文一直是半瞎的；`flag_glyphs` 的扫描窗按期望位收死，
 control 把旗子往右挪 8px 时那颗字直接掉出窗口、红在隔壁那条断言上。
 像素门 **21 张图 / 196 组断言 GATE=PASS**（空跑下限 110 → 160），`just flag-controls` 5 → **8 条**全红对了。
+
+### 0.1.14 发版链（2026-10-25 20:42 起，每一环都从服务端/进程表读回）
+
+- 版本号只有一处：`Cargo.toml` 的 `version` 0.1.13 → 0.1.14（界面和托盘读 `env!("CARGO_PKG_VERSION")`）。
+- 门与产物：`cargo test --release` **98 passed / 0 failed**；`cargo build --release` 零 warning，
+  20:42:37 落 `target\release\snip.exe` —— **10 169 344 字节**、sha256
+  `6e39a223cc5c37b89e7cb609910f1aa66932186c1753318b40c65c7b40751b67`。
+- 出图与像素门：用这颗新 exe 重出 21 档，`measure_shots.py` = **21 张图 / 196 组断言 GATE=PASS**。
+  逐档和 0.1.13 那一份（`target/snapshots_0.1.13`，21 张齐全）比：**21 张全变，每张只有一处差异**，
+  `getbbox()` 量出来是 5×7px，落在底栏右下角 —— 480 档 (463,344)、316 档 (299,344)、200 档 (188,344)，
+  版本号最后一位数字。**版式一个像素没动**，那颗数字同时证明夹具真把版本属性灌进了界面。
+  新增的 `marks_sel` / `marks_skinny` 两档是这次多的那 26 组断言的来源（上一段 19/146 → 21/196）。
+- 真跑门：装机前先跑 `tools/live_smoke.ps1 -NoBlur` →
+  `RESULT pid=27252 alive=True staysOpen=True closedByHide=True reopens=True history=True wer=0`
+  → **GATE=PASS**、`CLEANED pid=27252`（临时实例自己收干净，没占常驻）。
+- 装机：`just deploy-workshop` 拷进 `C:\workshop\snip-0.1.14\`，20:45:35、10 169 344 字节，
+  **sha256 与 target 那份逐字节相同**。起进程表回读：起之前 `Get-Process snip` 计数 0，
+  起后 PID **91792**、`Path=C:\workshop\snip-0.1.14\snip.exe`、WS 24.6MB、`Responding=True`；
+  T+20s 仍是同一个 PID（cpu 0.266s、WS 没涨）、`SNIP_COUNT=1`、WER 命中 **0 行**；
+  发版链跑完（约 10 分钟后）再读一次：同一个 PID 91792、`resp=True`、WS 24.5MB、cpu 0.359s。
+- 一处读数要说清（我自己的脚本骗了一次）：装机回读打印的是 `ver=`（空串），
+  看着像装了个没版本号的包。取证的读法是进程对象的 `$p.FileVersionInfo.ProductVersion`，
+  而脚本头挂着 `$ErrorActionPreference='SilentlyContinue'`，属性取失败就静默成空。
+  改从磁盘上那颗 exe 读（`(Get-Item $p.Path).VersionInfo`）现测：`FileVersion=0.1.14.0`、
+  `ProductVersion=0.1.14.0`（`LegalCopyright` 本来就是空的）。脚本已按这个读法改掉，
+  下一轮别再抄 0.1.13 那段的 `Ver=0.1.13.0` 当同一条路径。
+- 历史没丢：`%APPDATA%\snip\history.json` 55 379 字节、按 `"id":` 数 **83 条**（0.1.13 那轮 81 条），
+  多的两条 `ts` 分别是 20:38:43 与 20:45:54、`source=qoder`，是本轮会话里真采进剪贴板历史的；
+  后一条的 mtime 20:45:54 正是这次常驻落盘的（进程起的时刻 20:45:53）——采集线程在新包上活着。
+- 隐私四层（提交前）：工作树 + 那 1 个未跟踪新文件、staged diff（9 个文件、+675/−101）、
+  提交说明本身、`git log origin/main` 已公开历史各扫一遍本机用户目录路径 / 邮箱 / QQ / 长数字 /
+  token 字样 —— **四层的命中数都是 0**；已公开历史里唯一身份是
+  `PT123123 <31439216+PT123123@users.noreply.github.com>`。`C:\workshop` 这个部署目录名
+  在 0.1.13 就已公开（justfile 与文档），不含用户名，沿用。
+- 提交：`c7d99675fecc65d429c3baba378793e2a4ba8d86`（20:49:03），author/committer 都是那枚 noreply；
+  `git push origin main` = `3433556..c7d9967`；附注 tag `v0.1.14` 对象 `1fcc4af2d9cffcc71c96afb6d7163dbae460452c`。
+  服务端读回：`refs/heads/main` = c7d9967、`refs/tags/v0.1.14` = 1fcc4af2，
+  `gh api .../git/tags/1fcc4af2` 确认这是个 `type=tag` 对象且 `.object.sha` = c7d9967（指回这颗提交）。
+- release：<https://github.com/PT123123/snip/releases/tag/v0.1.14> 服务端读回
+  `id=423400491 draft=false prerelease=false published_at=2026-10-25T12:49:59Z target_commitish=main`；
+  资产 `snip-0.1.14.exe`（`id=675036898`）**size=10 169 344、state=uploaded、
+  digest=sha256:6e39a223…751b67**。再从服务端把资产拉回本机哈希（`gh release download`）：
+  与 `target\release\snip.exe`、`C:\workshop\snip-0.1.14\snip.exe` 是同一个数 —— **四处一致**。
+  （先试的直接 curl 那条下载 URL 在本机代理下超时，不算证据；换 `gh` 的 API 通道才拿到字节。）
 
 ### 0.1.13（2026-10-25 发版）：把没拍过的屏拍下来，量出八处缺陷，其中两处是修上一处才露出来的
 
