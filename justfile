@@ -11,6 +11,9 @@
 #   just pixels           # 量那批 PNG（像素门，GATE=PASS / FAIL）
 #   just flag-controls    # 把八颗旗子缺陷塞回 PNG，像素门必须逐条红（control）
 #   just layout-controls  # 改一处 .slint 跑一条源码门，逐条红（control）
+#   just clip-image       # 图片进出剪贴板的跨进程取证门（会覆写系统剪贴板，跑完恢复原文本）
+#   just clip-lock        # 本机剪贴板锁没锁、是不是执行环境的锅（树内+树外各试一次）
+#   just resident         # 起常驻 + 从进程表读回（live_smoke 跑完会把常驻挤掉，之后要补一次）
 
 # Version is read straight from Cargo.toml so the deploy folder stays in sync.
 VERSION := `grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/'`
@@ -50,3 +53,21 @@ flag-controls DIR="target/snapshots":
 # 版式源码门的 control：改一处 src/main.rs → 跑对应那条 cargo test → 还原。
 layout-controls:
     uv run python tools/mutate_layout_gates.py
+
+# 图片进出剪贴板的跨进程取证门（会覆写系统剪贴板，跑完恢复原文本；证据见 docs/CLIPBOARD-IMAGE.md）。
+# 开局有 preflight：本机剪贴板被别的线程抱着时打 GATE=BLOCKED 直接退，不出一堆假红。
+# 只想看本机锁没锁：just clip-image ARMS="lock"。
+clip-image ARMS="arboard,snip,snip-real,arboard-real,busy-arboard,busy-native,capture-bitmap,capture-png,capture-png-raw,capture-snip,e2e":
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/clip_image_probe.ps1 -ArmsCsv "{{ARMS}}"
+
+# 剪贴板锁的归因：同一句 OpenClipboard 在本进程树里试一次，再交给任务计划程序（不在本会话进程树里、
+# 同一次交互登录）试一次。两边读数一样 = 真·全机锁；只有树内红 = 执行环境的锅。
+clip-lock:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/cliplock_check.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_outside_tree.ps1 -Script "{{justfile_directory()}}/tools/cliplock_check.ps1"
+
+# 起常驻 + 进程表回读（路径、FileVersion、计数、WER）。
+# live_smoke 那一道走的是单实例交接，finally 又杀掉自己——跑完这台机器就没有 snip 在跑了，
+# 所以装机/跑门之后要用这条把常驻补回来。
+resident:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/start_resident.ps1 -Dir "$(cygpath -w {{DEPLOY_DIR}})"

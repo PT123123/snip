@@ -3222,10 +3222,15 @@ fn paste_ids(app: &App, ids: &[u64], transform: Option<usize>) {
 fn write_clipboard(store: &Store, single: Option<&Entry>, payload: &str, s: &Settings) {
     if let Some(e) = single {
         if e.is_image {
-            if let (Ok(mut cb), Some(img)) = (arboard::Clipboard::new(), store.get_image_data(e.id)) {
-                let _ = cb.set_image(img);
+            // 写不成（位图文件已被清掉、剪贴板被别的进程占着）不能让用户点了没反应：
+            // 落到下面把「图片 800x600」这行描述写进剪贴板，至少粘贴有结果、也能看出问题。
+            let wrote = match store.get_image_data(e.id) {
+                Some(img) => win32::set_clipboard_image(img.width, img.height, img.bytes.as_ref()),
+                None => false,
+            };
+            if wrote {
+                return;
             }
-            return;
         }
         if e.is_file && s.store_files {
             let paths: Vec<String> = payload.lines().map(|l| l.to_string()).collect();
@@ -4260,6 +4265,13 @@ fn collect_config(sw: &SettingsWindow, capture_paused: bool) -> Config {
 }
 
 /// 图片通道的抓取。体积上限按原始 RGBA 字节算（和文本同一套「别囤巨物」的意图）。
+///
+/// 这里只调 `cb.get_image()`，不再自己补一条 PNG 读取：实测 arboard 3.7 的
+/// `get_image` **先**读注册格式 "PNG"（`windows.rs` 里 `register_format("PNG")` →
+/// `read_png`，位图那份是它的兜底），所以「剪贴板只给 PNG」这种复制它本来就吃得下。
+/// 以前判它吃不下，是夹具的错（.NET 把 byte[] 序列化成私有封套，不是裸 PNG）——
+/// 详见 docs/CLIPBOARD-IMAGE.md。这条依赖由 `tools/clip_image_probe.ps1` 的
+/// `capture-png` / `capture-png-raw` 两臂看着：哪天 arboard 改了就红。
 fn grab_image(
     cb: &mut arboard::Clipboard,
     store: &Store,
@@ -4267,7 +4279,9 @@ fn grab_image(
     source: &str,
     last_img: &mut u64,
 ) -> bool {
-    let Ok(img) = cb.get_image() else { return false };
+    let Ok(img) = cb.get_image() else {
+        return false;
+    };
     let h = hash_image(&img);
     if h == *last_img {
         return false;
@@ -6303,6 +6317,7 @@ mod tests {
             ("APPEARANCE.md", include_str!("../docs/APPEARANCE.md")),
             ("DITTO-PARITY.md", include_str!("../docs/DITTO-PARITY.md")),
             ("COPYQ-PARITY.md", include_str!("../docs/COPYQ-PARITY.md")),
+            ("CLIPBOARD-IMAGE.md", include_str!("../docs/CLIPBOARD-IMAGE.md")),
         ];
         let words = |seg: &str| -> Vec<String> {
             seg.split('`')
@@ -6728,6 +6743,137 @@ mod tests {
             !src.contains(shade.as_str()),
             "界面里出现了渐变：分层只走 1px 细线和主题阶梯，不铺色带"
         );
+    }
+
+    /// 真图端到端探针（`--ignored`，由 `tools/clip_image_probe.ps1 -Arms snip-real` 跑）：
+    /// 拿一张真的带 alpha 的 PNG（assets/app-icon.png）走完整链路 —— 解码 → `Store::add_image`
+    /// 落盘 → `get_image_data` 读回 → `win32::set_clipboard_image` 发上剪贴板。
+    ///
+    /// 六像素的小方图只能证明字节序和行序，证明不了「用户那张 512 的截图贴出去还是不是它」：
+    /// 尺寸、alpha、跨行缓冲这三件事只有在真图上才会一起出现。读回交给外部进程。
+    #[test]
+    #[ignore = "会覆写本机系统剪贴板，只在 tools/clip_image_probe.ps1 里按需跑"]
+    fn probe_paste_real_image_from_store() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join("app-icon.png");
+        let rgba = image::open(&src)
+            .expect("assets/app-icon.png 应当能打开")
+            .to_rgba8();
+        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+        let dir = std::env::temp_dir().join(format!("snip-clip-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.clone(), Policy::default());
+        let img = arboard::ImageData {
+            width: w,
+            height: h,
+            bytes: std::borrow::Cow::Owned(rgba.as_raw().clone()),
+        };
+        let e = store.add_image(&img, "probe").expect("真图应当入库存盘");
+        let back = store.get_image_data(e.id).expect("存进去的图应当读得回来");
+        assert_eq!((back.width, back.height), (w, h), "读回尺寸错了，粘贴必然错位");
+        // SNIP_PROBE_ARM=arboard-real 时改用 arboard 自己的写法，其余照旧：
+        // 这一臂专门量「不换回原生写入行不行」，全图指纹由外部进程比。
+        let arm = std::env::var("SNIP_PROBE_ARM").unwrap_or_else(|_| "snip-real".into());
+        let wrote = if arm == "arboard-real" {
+            arboard::Clipboard::new()
+                .and_then(|mut cb| cb.set_image(back))
+                .is_ok()
+        } else {
+            win32::set_clipboard_image(back.width, back.height, back.bytes.as_ref())
+        };
+        let px = |x: usize, y: usize| {
+            let p = &rgba.as_raw()[((y * w + x) * 4)..((y * w + x) * 4 + 4)];
+            format!("{},{},{},{}", p[0], p[1], p[2], p[3])
+        };
+        println!(
+            "PROBE arm={arm} size={}x{} wrote={} alpha0={} src={} tl={} br={}",
+            w,
+            h,
+            wrote,
+            px(0, 0),
+            src.display(),
+            px(0, 0),
+            px(w - 1, h - 1)
+        );
+        assert!(wrote, "真图没能写上剪贴板");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 反方向探针（`--ignored`，由 `tools/clip_image_probe.ps1 -ArmsCsv capture-*` 跑）：
+    /// 剪贴板上现在是别人放的图，走捕获线程用的**同一句** `cb.get_image()` 读一次。
+    ///
+    /// 故意不 assert：这条的任务是把「读得到吗、读回来多大」报成一行读数，判对错交给脚本。
+    /// 读不到时把 arboard 的原始报错带出来——以前只报 `no-image`，
+    /// 红在这儿却分不清是剪贴板没图、还是解码失败。
+    #[test]
+    #[ignore = "读的是本机真实剪贴板，只在 tools/clip_image_probe.ps1 里按需跑"]
+    fn probe_read_image_from_clipboard() {
+        let arm = std::env::var("SNIP_PROBE_ARM").unwrap_or_else(|_| "?".into());
+        let mut cb = match arboard::Clipboard::new() {
+            Ok(cb) => cb,
+            Err(e) => {
+                println!("CAPTURE arm={arm} ok=0 err=clipboard:{e}");
+                return;
+            }
+        };
+        match cb.get_image() {
+            Ok(img) => {
+                let n = img.bytes.len().min(4);
+                println!(
+                    "CAPTURE arm={arm} ok=1 size={}x{} bytes={} first={:?}",
+                    img.width,
+                    img.height,
+                    img.bytes.len(),
+                    &img.bytes.as_ref()[..n]
+                );
+            }
+            Err(e) => println!("CAPTURE arm={arm} ok=0 err=image:{e}"),
+        }
+    }
+
+    /// 一整条竖切（`--ignored`，由 `tools/clip_image_probe.ps1 -ArmsCsv e2e` 跑）：
+    /// 外部程序复制一张裸 PNG → 生产的 `grab_image` 记进**临时库** → 生产的 `write_clipboard`
+    /// 再把它贴回剪贴板，两头都由 PowerShell 那个独立进程验。
+    ///
+    /// 前面每一臂各测一段（写格式 / 读格式），这条测的是用户实际走的那一下：
+    /// 「在别处复制一张图 → 回 snip 选中它 → 粘进第三个程序」。
+    /// 入库、读库、粘贴分支任何一环接不上，这里就红。
+    /// 库落在临时目录，一条都不写进本机历史。
+    #[test]
+    #[ignore = "读写本机真实剪贴板，只在 tools/clip_image_probe.ps1 里按需跑"]
+    fn probe_image_roundtrip_through_store() {
+        let mut s = Settings::default();
+        s.store_images = true;
+        let dir = std::env::temp_dir().join(format!("snip-clip-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir.clone(), Policy::default());
+        let mut cb = arboard::Clipboard::new().expect("剪贴板应当连得上");
+        let mut last = 0u64;
+        let grabbed = grab_image(&mut cb, &store, &s, "e2e-probe", &mut last);
+        let entries = store.entries();
+        let hit = entries.iter().find(|e| e.is_image).cloned();
+        let Some(e) = hit else {
+            // 把「库里到底有几条」一起报出来：0 条 = 复制的图根本没被记下来。
+            println!("E2E arm=e2e grabbed={grabbed} stored=0 entries={}", entries.len());
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("e2e：外部复制的裸 PNG 没能进库（grab_image 返回 {grabbed}）");
+        };
+        let back = store.get_image_data(e.id).expect("入库的图应当读得回来");
+        let thumb = store.image_thumb_path(e.id);
+        println!(
+            "E2E arm=e2e grabbed=1 stored=1 id={} size={}x{} bytes={} thumb={} desc={:?}",
+            e.id,
+            back.width,
+            back.height,
+            back.bytes.len(),
+            thumb.exists(),
+            e.text
+        );
+        write_clipboard(&store, Some(&e), &e.text, &s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

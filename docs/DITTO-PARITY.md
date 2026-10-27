@@ -27,7 +27,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 
 | Ditto 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4263](src/main.rs#L4263) `grab_image` |
+| 记录图片剪贴板 + 缩略图 | `store_images` | 捕获 | [src/main.rs:4275](src/main.rs#L4275) `grab_image` |
 | 记录复制的文件（CF_HDROP） | `store_files` | 捕获 | [src/store.rs:319](src/store.rs#L319) `add_files` |
 | Ignore Duplicates（重复项上移而非新增） | `keep_duplicates` | 捕获 | `src/store.rs` `add()` 的去重分支，受 `Policy::keep_duplicates` 控制 |
 | Ignore Consecutive Duplicates | `keep_back_to_back_duplicates` | 捕获 | 同上，`Policy::keep_back_to_back` |
@@ -35,10 +35,10 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5442](src/main.rs#L5442) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5198](src/main.rs#L5198) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2181](src/main.rs#L2181) |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5476](src/main.rs#L5476) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5212](src/main.rs#L5212) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2181](src/main.rs#L2181) |
 | 每条目显示来源程序 | `source` 字段 + 预览条头部 | 显示与搜索 | 实测抓到 `source: "chatgpt"`；行内不再显示，入口是底部预览窗格那一行 |
-| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3244](src/main.rs#L3244) `run_on_copy` |
+| ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3249](src/main.rs#L3249) `run_on_copy` |
 
 ### 显示与搜索（对应 Ditto 的主窗口）
 
@@ -110,6 +110,7 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 - **独立的几份 copy buffer**：Ditto 有几条与历史分开的暂存槽。snip 不做，
   Ctrl+Alt+1..9 直接取历史前 9 条，同一个用法少一套独立存储。
 - **RTF / HTML 富格式保留**：只存纯文本、图片、文件列表三种通道。从 Word 复制带格式的东贴出去会掉格式。
+  图片那一通道单独写了取证与结论，见 [CLIPBOARD-IMAGE.md](CLIPBOARD-IMAGE.md)。
 - **皮肤、字体、列宽、透明度自定义**：界面钉死 `fluent-dark`。
 - **静态加密**：Ditto 的历史是明文 SQLite（见其 issue #657），本身不落密文。snip 在 Ditto 轮也是明文 `history.json`；
   之后的 CopyQ 轮补了一道可选的 `encrypt_history`（DPAPI，当前用户范围，`SNIPENC1` 魔数头），默认关，
@@ -241,6 +242,38 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 `.ico` 四档帧与 git 里那份逐帧 md5 全不相同（16/32/64/256 均 changed=True），确认换的是文件不是缓存。
 
 ## 版本
+
+### 0.1.15（2026-10-27 发版）：把「图片没正确进粘贴板」拆成两个方向量，删掉一跳我自己造出来的死代码
+
+起因是同一句话反馈。这条链有「粘出去」和「记进来」两个方向，之前只盯着一半，
+取证过程、十一臂读数、以及**夹具骗过自己五次**都单独写在 [CLIPBOARD-IMAGE.md](CLIPBOARD-IMAGE.md)，
+这里只记落进产品的那几处：
+
+- **粘出去一次发三种格式**：`set_clipboard_image` 不再只靠 arboard，走原生 Win32 发
+  CF_DIB（BI_BITFIELDS 32bpp、负 `biHeight` 行序不翻）+ CF_DIBV5（alpha 掩码 `0xff000000` + `LCS_sRGB`）+
+  注册格式 "PNG"（同一份 RGBA 编 PNG，**尽力而为**，编不出也不挡前两份）。
+  上一版改法只写了 DIBV5，等于把 PNG 那份写没了、比原样更差——是「snip 臂三份必须齐全」那条门把它抓红的。
+- **开剪贴板的退避**从 arboard 的 5 次 × 5ms（≈25ms）换成 5 次 20/40/60/80/100（最长 300ms）；
+  `EmptyClipboard` 没成一个字节都不写；`SetClipboardData` 成功即交所有权、失败才 `GlobalFree`。
+- **图片写失败不再静默**：`write_clipboard` 打印并回落到文本——用户那次 Ctrl+V 至少有个结果，而不是「按了没反应」。
+- **删掉一整跳死代码**：`read_clipboard_image` / `clipboard_png_bytes` / `read_png_bytes`（连带 `HGLOBAL`/`GlobalSize` 引用）。
+  它们是为「剪贴板上只有裸 PNG 时 snip 读不到」加的，而那条缺陷是我的 .NET 夹具造出来的假象：
+  arboard 3.7 的 `Get::image` 本来就先读注册格式 "PNG"、读到位图才当兜底。整跳去掉后控制臂照样绿。
+- **门**：`just clip-image` 十一臂全部跨进程读回（写侧看格式清单、读侧另起进程），本轮 `GATE=PASS`；
+  新增静态门 `clipboard_opens_are_always_closed`（数到 5 处开剪贴板、每处都有关）；
+  占用夹具 `probe_hold_clipboard` 改成**带窗口句柄**开——`OpenClipboard(NULL)` 的两个进程根本不互斥，
+  这条红过一次才修对。查锁工具进仓库：`just clip-lock`（进程树内 + 经任务计划程序在同个交互会话但树外各试一次）。
+
+本机全机粘不出东西那一段不是 snip 的锅：持有者是别的会话漏下来的一个孤儿 node 采集脚本，
+杀掉后第一次复测就 `opened=True`。**「执行环境的锅」要先证再改产品代码**——这句和它怎么证的都在 CLIPBOARD-IMAGE.md。
+
+测试 98 → **103 passed / 0 failed / 7 ignored**（`cargo test --release`，本轮现测）。
+出图档数没动（仍是 21 档），像素门 **21 张图 / 196 组断言 GATE=PASS**；
+和 0.1.14 那份重出图逐张比：**21 张每张只差 27 个像素**，bbox 5×7 全落在底栏右下角
+（480 档 x=463、316 档 x=299、200 档 x=188，y 都是 344..351）= 版本号最后一位数字，
+**版式一个像素没动**。这一轮另有一处要留的账：只改 `#[cfg(test)]` 也会改动产物哈希
+（panic 位置把源码行号编进了二进制），所以修完夹具后**重出图、重量像素门、重装机**一遍，
+下面记录的每个数都指向真正发出去的那颗字节。
 
 ### 0.1.14（2026-10-25 发版）：把旗子挪到窄面板 / 米色底 / 光标行 / 200 宽上，量出一处真缺陷
 

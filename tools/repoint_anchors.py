@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
 LINES = [l.replace("-", "_") for l in SRC.splitlines()]
-DOCS = ["APPEARANCE.md", "DITTO-PARITY.md", "COPYQ-PARITY.md"]
+DOCS = ["APPEARANCE.md", "DITTO-PARITY.md", "COPYQ-PARITY.md", "CLIPBOARD-IMAGE.md"]
 ANCHOR = re.compile(r"main\.rs:(\d+)")
 
 

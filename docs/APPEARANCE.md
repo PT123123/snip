@@ -141,7 +141,7 @@
 - `preview_follows_the_cursor_not_the_change_event` — 预览条以前只挂在 `on_selection_changed`
   上，而 `current-changed` **只在下标真的变了才发**：删掉光标那条之后下标没动、内容换了，
   预览就把已经不存在的那条继续摆着。修法是界面自己记住下标（`App.cursor` +
-  [src/main.rs:3522](../src/main.rs#L3522) `remember_cursor`），`refresh()` 每次重刷都按它取
+  [src/main.rs:3527](../src/main.rs#L3527) `remember_cursor`），`refresh()` 每次重刷都按它取
   [src/main.rs:2403](../src/main.rs#L2403) `preview_target`，越界和负数都归 `None`。
   **这条的 control 第一次是空的**：把 `if cursor < 0 { return None; }` 那道 guard 删掉门照样绿，
   因为 `-1 as usize` 回绕成天文数字，`.get()` 一样给 `None`——guard 的**效果**在，但它已经不是
