@@ -275,6 +275,56 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 （panic 位置把源码行号编进了二进制），所以修完夹具后**重出图、重量像素门、重装机**一遍，
 下面记录的每个数都指向真正发出去的那颗字节。
 
+### 0.1.15 发版链（2026-10-27 23:12 起，每一环都从服务端/进程表读回）
+
+- 版本号只有一处：`Cargo.toml` 的 `version` 0.1.14 → 0.1.15（界面和托盘读 `env!("CARGO_PKG_VERSION")`）。
+- 门与产物：`cargo test --release` **103 passed / 0 failed / 7 ignored**，整份日志里 `warning` 出现 **0 次**；
+  23:12:17 落 `target\release\snip.exe` —— **10 165 248 字节**、sha256
+  `d795ee6ccd9b1b849c8f8f12fe29c7463163d1ca49538dfa2afc8f8f89bd2951`。
+  这一轮有一条新账：**只改 `#[cfg(test)]` 也会换掉产物哈希**（panic 位置把源码行号编进二进制），
+  所以修完夹具后重出图、重量像素门、重新装机，下面每个数都指向真正发出去的那颗字节。
+- 出图与像素门：用这颗 exe 重出 21 档（23:12:49~50），`measure_shots.py` = **21 张图 / 196 组断言 GATE=PASS**
+  （装机后又重量一遍，同数）。和 0.1.14 的重出图（`target/snapshots_0.1.14_regen`）逐张比：
+  **21 张每张只差 27 个像素**，bbox 5×7 全在底栏右下角 —— 480 档 x=463、316 档 x=299、200 档 x=188，
+  y 一律 344..351，版本号最后一位数字；版式一个像素没动。
+- 十一臂取证门：`just clip-image` 装机前一轮（23:12）与装机后一轮（23:2x）**都 `GATE=PASS`**，
+  `ARMS arboard=OK snip=OK snip-real=OK arboard-real=OK busy-arboard=OK busy-native=OK
+  capture-bitmap=OK capture-png=OK capture-png-raw=OK capture-snip=OK e2e=OK`。
+- 真跑门：`tools/live_smoke.ps1 -NoBlur` → `RESULT pid=83488 panel=22022210 alive=True
+  staysOpen=True closedByHide=True reopens=True history=False wer=0` → **GATE=PASS**、`CLEANED pid=83488`。
+  `history=False` 要说清：这条只是打印、不参与判定，它要那个窗口里真有一次新复制才落文件，
+  这一跑没有；0.1.14 那轮量到 `history=True` 是窗口里正好有。**采集线程活着是靠十一臂的
+  `capture-*` 四臂证的，不是靠这颗布尔。**
+- 装机：`just deploy-workshop` 拷进 `C:\workshop\snip-0.1.15\`，23:12:49、10 165 248 字节，
+  sha256 与 target 那份逐字节相同。
+- **一处顺序我自己踩了**（脚本注释里第 10 行就写着）：装机起了常驻之后我又去跑 `live_smoke`，
+  它走单实例交接、finally 再杀掉自己，跑完这台机器一个 snip 都不剩（回读 `count=0`）。
+  补了 `just resident`（`tools/start_resident.ps1`）：起常驻 + 从进程表读回路径 / FileVersion /
+  计数 / WER，`-Dir` 不传就按 `Cargo.toml` 算部署目录。**发版链的顺序是「门 → 装机 → 起常驻」，
+  门不能放在装机之后跑。** 最终常驻：PID **89356**、`Path=C:\workshop\snip-0.1.15\snip.exe`、
+  `FileVersion=0.1.15.0`、`ProductVersion=0.1.15.0`、`SNIP_COUNT=1`、`WS 24.0MB / priv 4.7MB`、
+  `cpu=0.078s`、WER 命中 **0 行**（读法是 `(Get-Item $p.Path).VersionInfo`，不是进程对象那个空串坑）。
+- 历史没丢：`%APPDATA%\snip\history.json` 122 957 字节、按 `"id":` 数 **139 条**（0.1.14 那轮 83 条，
+  中间这两天别的会话也写过），mtime 23:29:27 是这次常驻交接落盘的；
+  其中 `"kind":"image"` **0 条** —— 本机 `store_images=false` 的形状，不是这次改坏了。
+- 隐私四层（提交前）：工作树 + 那 8 个未跟踪新文件、staged diff（16 个文件、+1779/−23）、
+  提交说明本身、`git log origin/main` 已公开历史各扫本机用户目录路径 / 邮箱 / QQ / 长数字 / token 字样
+  —— **命中数都是 0**；新增行里唯一 ≥9 位的数字是 `-2147024891`（windows-rate 的 `HRESULT`，就是 0x80070005）。
+  文档里出现的路径只有 `C:\workshop\…`（0.1.13 起就已公开、不含用户名）和 `...\housing\.local\beike-profile`
+  这种带省略号的形式。
+- 提交：`3d98495c369b4920450948289559eeffbe9f4ce7`，author/committer 都是那枚 noreply；
+  `git push origin main` = `edded74..3d98495`；附注 tag `v0.1.15` 对象
+  `5d8c3b84d02f1528505b0155f7f3ee25c17ba1f9`（本地 `git cat-file -t` = `tag`）。
+  服务端读回：`refs/heads/main` = 3d98495、`refs/tags/v0.1.15` = 5d8c3b84，
+  `gh api .../git/tags/5d8c3b84` 的 `.object.sha` = 3d98495（指回这颗提交）。
+- release：<https://github.com/PT123123/snip/releases/tag/v0.1.15> 服务端读回
+  `databaseId=425640541 isDraft=false isPrerelease=false published_at=2026-10-27T15:28:35Z
+  target_commitish=main`；资产 `snip-0.1.15.exe`（`id=682006107`）
+  **size=10 165 248、state=uploaded、digest=sha256:d795ee6c…2951**。
+  再用 `gh release download v0.1.15 --dir <临时目录> --pattern snip-0.1.15.exe` 把字节从服务端拉回来重哈希：
+  服务端资产 / `target\release\snip.exe` / `target\release-asset\snip-0.1.15.exe` / `C:\workshop\snip-0.1.15\snip.exe`
+  **四处同一个数**。（上一轮那条直接 curl 下载 URL 的读法在本机代理下超时，不算证据；走 `gh` 的 API 通道。）
+
 ### 0.1.14（2026-10-25 发版）：把旗子挪到窄面板 / 米色底 / 光标行 / 200 宽上，量出一处真缺陷
 
 出图 17 → **19 档**（`marks_narrow` = 316 宽 + 三面旗，`marks_light` = 暖沙 + 旗子），像素门
