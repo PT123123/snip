@@ -253,6 +253,49 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
 
 ## 版本
 
+### 0.1.17（2026-11-06 发版）：竖图把整个进程带走，缩略图采样除错了宽
+
+0.1.16 装机后常驻进程活了 **33 秒**就没了：WER 留下的是一次 `BEX64`、异常码 `0xc0000409`
+（`FAST_FAIL` 家族，参数 7 = `FAST_FAIL_FATAL_APP_EXIT`，正是 release 的 `panic=abort`）。
+取证、栈、以及那张触发它的图的字节都在 [CLIPBOARD-IMAGE.md](CLIPBOARD-IMAGE.md)「0.1.16 竖图崩溃」，
+这里只记结论：
+
+- **触发器是用户复制的第一张竖图**。dump 里 panic 位置是 `src/store.rs:710:26`，
+  现场图 `%APPDATA%\snip\img\247.bin` 是 **449×529 / 950 084 字节 RGBA**，
+  panic 原文「the len is 950084 but the index is 950084」——正好差一行。
+- **根因是一处除错了分母**：`make_thumbnail` 算纵向采样终点时除了宽 `tw`，
+  竖图（`th > tw`）会把行号推到 `h` 之外，`src[o]` 越界。这行代码一直在，
+  只是 `store_images` 之前默认关着；0.1.16 把图片捕获改成默认开，等于把这条潜伏路径接到了主流程上。
+- **修法**：分母改成 `th`，一处字符；同时补 `portrait_thumbnail_stays_inside_the_source`，
+  用 449×529（崩溃现场的真实尺寸）、100×101、400×1000 三档断言缩略图不越界、
+  且最后一行确实采到源图底部（不是只断言「没 panic」）。
+- **门的自证**：先跑一份逐字节相同的控制副本 → 全绿；再把分母改回 `tw` → 红在预期的那条测试名上，
+  报的就是现场那句 `index out of bounds: the len is 950084 but the index is 950084`。
+- 端到端：装机后真复制 449×529、50×2000、300×301 三张竖图，
+  历史里读回 id 262/263/264，进程仍是同一个 PID 92304，WER 0 条。
+- 顺带立了一条跑门规矩：`just clip-image` 要在**常驻停掉**之后跑。它的 250ms 捕获轮询会去开剪贴板，
+  把 `busy-native` 那几臂的占用夹具搅成假红；停掉常驻后 11 臂一次全绿。
+
+### 0.1.17 发版链（2026-11-06 01:12 起，每一环都从服务端/进程表读回）
+
+- 版本号只改 `Cargo.toml` 一处：0.1.16 → 0.1.17。
+- 门：`cargo test --release` **106 passed / 0 failed / 7 ignored**；
+  `just shots` + `just pixels` **21 张图 / 196 组断言 GATE=PASS**；
+  `just clip-image` **11 臂全 OK / GATE=PASS**（跑前按上面的规矩停了常驻）；
+  `tools\live_smoke.ps1 -NoBlur` 打印 `RESULT pid=7460 ... wer=0`、`GATE=PASS`。
+- 产物：`target\release\snip.exe` **10 166 272 字节**、sha256 `893a6c04…4aa3`；
+  引擎拷成 `C:\workshop\snip-0.1.17\snip.exe` 后同尺寸同哈希，从产物回读 `FileVersion = 0.1.17.0`。
+- 装机：PID **92304** 从 `C:\workshop\snip-0.1.17\snip.exe` 起，`HKCU\...\Run` 的 `snip` 值指向同一个路径；
+  历史没丢（`snip count` 从盘上读回 **237 条**，最新三条正是本轮的三张竖图，id 262/263/264）。
+- 提交与发布：提交 `00fca1d`；tag `v0.1.17` 是 annotated tag（对象 `f84bb1ca…`，指向 `00fca1d`），
+  `git ls-remote --tags` 回读一致；release `https://github.com/PT123123/snip/releases/tag/v0.1.17`
+  被标为 Latest，asset `snip-0.1.17.exe` id `RA_kwDOVUsCd84qkkx6`。
+- 四份哈希一致才算「发出去的就是刚测过的那份」：服务端 digest（`gh release view`）
+  = 重新 `gh release download` 下来的那份 = `target\release\snip.exe` = `C:\workshop\snip-0.1.17\snip.exe`
+  = `893A6C047C9B0CD771ACC7E39373FB9EA30E0DF1E474132911AC7D7DA36B4AA3`。
+  （第一次回读时 `Get-FileHash` 吃的是 `/tmp/...`，PowerShell 把它当 `C:\tmp\...`，那份哈希是空的；
+  换到 `%LOCALAPPDATA%\Temp` 的 Windows 路径才读出数——空哈希不能算一致。）
+
 ### 0.1.15（2026-10-27 发版）：把「图片没正确进粘贴板」拆成两个方向量，删掉一跳我自己造出来的死代码
 
 起因是同一句话反馈。这条链有「粘出去」和「记进来」两个方向，之前只盯着一半，
