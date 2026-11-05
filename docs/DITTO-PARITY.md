@@ -3,6 +3,8 @@
 Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形态的都搬过来了。这一轮把 `Settings` 扩到 48 项、
 分在 7 个标签页里，其中 42 项是新加的。新加的这些默认全是关——两个例外是数值型的
 `clip_lines`（1 行）和 `paste_delay_ms`（60 毫秒），它们等于升级前写死的行为，不算开了功能。
+`store_images` 在 0.1.16 改成默认开：剪贴板面板里一条图都没有时，用户只会当成缺陷，
+不会想到去设置里找开关（显式关掉的配置仍被尊重）。
 另有一道总闸，不勾的话 snip 的运行行为和加这批功能之前完全一致。
 
 > 之后的 CopyQ 那一轮又加了 8 项、第 8 个「标签与命令」标签页。0.1.7 把 `edit_clips` 撤了
@@ -19,9 +21,17 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 这样写的目的是：任何一处调用忘了判断总闸，也不会把新功能打开。有一条单测钉住这个性质
 （`master_switch_off_disables_every_new_feature`）。
 
+## 自启项跟部署目录对齐
+
+`launch_at_startup` 开时，自启项写在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\snip`。
+设置页点「应用」会写一次；主实例每次启动还会读回这条值，跟当前 exe 路径比对，不一致就改正
+（关掉开关则删掉旧项）。装机换到 `snip-<版本>` 新目录后，不需要再进设置页点应用。
+读写都走注册表 API（`RegGetValueW` / `RegSetKeyValueW`），不拉外部 `reg.exe`。
+
 ## 对照矩阵
 
-「标签页」指设置窗口的 Tab；「默认」除 `max_entries`/`always_on_top`/`hide_on_blur` 这几项 0.1.x 老行为外，全是关。
+「标签页」指设置窗口的 Tab；「默认」除 `max_entries`/`always_on_top`/`hide_on_blur` 这几项 0.1.x 老行为
+和 0.1.16 起默认开的 `store_images` 外，全是关。
 
 ### 捕获（对应 Ditto 的 Options → General / History）
 
@@ -35,8 +45,8 @@ Ditto 设置页里的功能，能落到 snip 这种「单窗口 + 托盘」形�
 | Expire clips after n days | `expire_days` | 捕获 | [src/store.rs:240](src/store.rs#L240) `prune_expired` |
 | 忽略这些程序 / 只记录这些程序 | `exclude_apps` / `include_apps` | 捕获 | [src/config.rs:501](src/config.rs#L501) `app_allowed`，按进程名或窗口标题关键词 |
 | 内容命中就不记录（正则） | `ignore_patterns` | 捕获 | [src/config.rs:521](src/config.rs#L521) `content_ignored`；非法正则退化成子串，不会整条链失效 |
-| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5476](src/main.rs#L5476) 捕获线程里的 `debounced` |
-| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5212](src/main.rs#L5212) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2181](src/main.rs#L2181) |
+| 忽略过快的一串变化 | `debounce_ms` | 捕获 | [src/main.rs:5462](src/main.rs#L5462) 捕获线程里的 `debounced` |
+| Pause Copying（托盘一键停记录） | `capture_paused` | 托盘 | [src/main.rs:5396](src/main.rs#L5396) `tray.on_toggle_pause` 翻转 `cfg.conf.capture_paused`，托盘菜单项声明在 [src/main.rs:2181](src/main.rs#L2181) |
 | 每条目显示来源程序 | `source` 字段 + 预览条头部 | 显示与搜索 | 实测抓到 `source: "chatgpt"`；行内不再显示，入口是底部预览窗格那一行 |
 | ChaiScript 脚本引擎 | `on_copy_command`（命令行，`{}` 换成临时文件路径） | 捕获 | [src/main.rs:3249](src/main.rs#L3249) `run_on_copy` |
 

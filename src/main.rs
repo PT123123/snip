@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use slint::{Image, ModelRc, SharedString, VecModel, Weak};
 
 use config::{
-    build_hotkey, data_dir, set_startup, ClipCommand, Config, Settings, HOTKEY_PRESETS,
-    SLOT_HOTKEYS, THEME_NAMES, TRAY_CLIP_MAX,
+    build_hotkey, data_dir, set_startup, sync_startup, ClipCommand, Config, Settings,
+    HOTKEY_PRESETS, SLOT_HOTKEYS, THEME_NAMES, TRAY_CLIP_MAX,
 };
 use store::{Entry, Policy, Store};
 
@@ -4340,6 +4340,9 @@ fn snapshot_mode() {
     // 换台机器配置不同、PNG 就长得不一样，像素门跟着抖。
     base.panel_width = SNAP_W;
     base.panel_height = SNAP_H;
+    // 出图基线与机器配置解耦：图片行的版式由 img_on 那一档单独拍，
+    // default 必须没有缩略图，否则 store_images 的默认值一动 21 张图全变。
+    base.store_images = false;
     let dir = std::env::temp_dir().join(format!("snip-snapshot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(Store::new(dir.clone(), policy_of(&base)));
@@ -4391,8 +4394,8 @@ fn snapshot_mode() {
     let specs: Vec<(&str, fn(&mut Settings), &str, usize, bool, i32, i32)> = vec![
         ("default", |_| {}, "", FIXTURE_ROWS, false, -1, 0),
         ("rail_on", |s| s.show_meta = true, "", FIXTURE_ROWS, false, -1, 0),
-        // 存图开着才会有 40px 缩略图和 44px 行高下限——本机实际设置是关的，
-        // 不单独拍一档，这一档版式就永远没有像素证据。
+        // 存图开着才会有 40px 缩略图和 44px 行高下限——出图基线的 default 档
+        // 显式关了图，这一档是唯一能拍到图片行版式的地方。
         ("img_on", |s| s.store_images = true, "", FIXTURE_ROWS, false, -1, 0),
         ("preview_on", |s| s.preview_pane = true, "", FIXTURE_ROWS, false, -1, 0),
         ("lines3", |s| s.clip_lines = 3, "", FIXTURE_ROWS, false, -1, 0),
@@ -4656,6 +4659,9 @@ fn main() {
     }
     let cfg = Config::load();
     let settings = cfg.active();
+    // 自启项记的是上次点「应用」时的 exe 路径，装机换目录后要跟着换。
+    // 每次主实例启动都对齐一次，用户不必再进设置页点应用。
+    let _ = sync_startup(settings.launch_at_startup);
     let dir = data_dir(&settings);
     let _ = std::fs::create_dir_all(&dir);
     let store = Arc::new(Store::new(dir.clone(), policy_of(&settings)));

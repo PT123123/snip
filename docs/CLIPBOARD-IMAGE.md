@@ -206,6 +206,17 @@ PROBE 行带 `blocked=` 是自证——写方此刻自己试开一次，开不�
 - 真实程序（浏览器/聊天软件）复制图片那一次复制没验到，见上面失败记录第 2 条。
   范围已经收窄：「别的程序只发裸 PNG」这个形状由 `capture-png-raw` 顶住了，
   缺的只剩「浏览器这个具体程序的 Ctrl+C 走的那条 COM/OLE 路径」。
-- 本机 `store_images=false` 且 `enabled=false`：图片**根本不进历史**，
-  所以「粘出去」在真机上没有素材可粘。这个开关要不要默认打开（还是在界面上把
-  「图片没在记录」显出来）是产品决定，没替用户改。
+
+## 0.1.16：`store_images` 默认打开
+
+0.1.15 装机后用户反馈「依然没看到调出来的剪贴板中有图片」。读数很直接：
+`%APPDATA%\snip\settings.json` 里 `store_images=false`，历史 216 条、`is_image` **0 条**——
+捕获线程在 [src/main.rs:5516](src/main.rs#L5516) 的 `s.store_images` 判断处就没进图片分支，
+跟 0.1.15 的三格式写入无关。本机验证：把开关打开、同版本实例接管常驻（旧 PID 77560 → 101800），
+另一个 PowerShell 进程用原生 `SetClipboardData` 只发裸 PNG 复制 256×256 图，2 秒后历史
+**219 条 / 图片 3 条**（重启瞬间还补抓了剪贴板里原有的两张），`img/243.bin` 与 `img/243_t.png`
+都落盘，`source=zcode` 证明是跨进程真复制。
+
+因此 `Settings::default().store_images` 改为 `true`：面板没有图时用户只会当成缺陷，
+不会去「设置 → 捕获 → 存储图片」找开关；显式存成 `false` 的老配置仍按用户选择不记图。
+默认值由 `images_are_recorded_by_default_even_with_master_switch_off` 钉住。

@@ -54,7 +54,7 @@ Ditto 那轮的机器门 `master_switch_off_disables_every_new_feature` 已扩�
 
 | CopyQ 功能 | snip 开关 | 标签页 | 实现位置 |
 |---|---|---|---|
-| 跳过被标记为私有的剪贴板 | `skip_excluded_formats` | 标签与命令 | [src/win32.rs:512](src/win32.rs#L512) `clipboard_marked_private`，[src/main.rs:5465](src/main.rs#L5465) 捕获线程整轮跳过 |
+| 跳过被标记为私有的剪贴板 | `skip_excluded_formats` | 标签与命令 | [src/win32.rs:512](src/win32.rs#L512) `clipboard_marked_private`，[src/main.rs:5471](src/main.rs#L5471) 捕获线程整轮跳过 |
 | 历史文件静态加密 | `encrypt_history` | 标签与命令 | [src/win32.rs:399](src/win32.rs#L399) `protect_bytes`（DPAPI，当前用户范围，零新依赖） |
 | 命令行控制常驻实例 | `cli_control` | 标签与命令 | [src/cli.rs:20](src/cli.rs#L20) `run_cli`，[src/config.rs:359](src/config.rs#L359) `send_ctl` |
 

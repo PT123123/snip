@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use global_hotkey::hotkey::HotKey;
 use serde::{Deserialize, Serialize};
@@ -11,13 +10,15 @@ use serde::{Deserialize, Serialize};
 /// `false`/空/0 一律等于「snip 升级前的行为」，这样老用户升级后不会突然被
 /// 改变捕获、显示或粘贴方式。`always_on_top`/`hide_on_blur` 是已有的核心
 /// 交互（不是新增功能），所以保持 true。
-/// 唯一的例外是「改某一条的内容」（F2 / 右键「编辑内容」）：那是剪贴板管理器的
-/// 基本动作，藏着等于没有，所以直接常驻、不做开关。
+/// 例外是剪贴板管理器的基本动作：改某条内容（F2 / 右键「编辑内容」）常驻、
+/// 不做开关；记录图片（`store_images`）默认开——不抓图时面板看起来就是坏的，
+/// 用户不会想到去设置里找开关。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     // --- 捕获 ---
-    /// 记录复制的图片（Ditto 的 CF_DIB 支持）。默认关：位图落盘更占空间。
+    /// 记录复制的图片（Ditto 的 CF_DIB 支持）。默认开：剪贴板管理器不记图
+    /// 看起来就像坏了；位图按原始 RGBA 落盘（`img/<id>.bin`），怕占空间可关。
     pub store_images: bool,
     /// 记录复制的文件列表（Ditto 的 CF_HDROP）。默认关。
     pub store_files: bool,
@@ -255,7 +256,7 @@ fn split_pipes(line: &str) -> impl Iterator<Item = &str> {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            store_images: false,
+            store_images: true,
             store_files: false,
             keep_duplicates: false,
             keep_back_to_back_duplicates: false,
@@ -660,41 +661,105 @@ pub fn build_hotkey(s: &str) -> Option<HotKey> {
     Some(hk)
 }
 
-/// Add/remove the HKCU Run entry so snip launches at logon.
-pub fn set_startup(enabled: bool) {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(_) => return,
+const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "snip";
+
+fn quote_exe(p: &std::path::Path) -> String {
+    format!("\"{}\"", p.to_string_lossy())
+}
+
+fn startup_command() -> Option<String> {
+    std::env::current_exe().ok().map(|p| quote_exe(&p))
+}
+
+/// HKCU Run 里 snip 现在记的命令行（含引号）。没有或读不出来返回 None。
+fn startup_entry() -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    unsafe {
+        let subkey = HSTRING::from(RUN_SUBKEY);
+        let value = HSTRING::from(RUN_VALUE);
+        let mut bytes = 0u32;
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            &subkey,
+            &value,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut bytes),
+        );
+        if rc != ERROR_SUCCESS || bytes < 2 {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            &subkey,
+            &value,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        );
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+fn write_startup(command: Option<&str>) {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
     };
-    if exe.is_empty() {
-        return;
+    unsafe {
+        let subkey = HSTRING::from(RUN_SUBKEY);
+        let value = HSTRING::from(RUN_VALUE);
+        match command {
+            Some(cmd) => {
+                let data: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+                let _ = RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    &subkey,
+                    &value,
+                    REG_SZ.0,
+                    Some(data.as_ptr().cast()),
+                    (data.len() * 2) as u32,
+                );
+            }
+            None => {
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &subkey, &value);
+            }
+        }
     }
-    let quoted = format!("\"{}\"", exe);
-    if enabled {
-        let _ = Command::new("reg")
-            .args([
-                "add",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                "snip",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &quoted,
-                "/f",
-            ])
-            .status();
+}
+
+/// 设置页点「应用」时写入或删除自启项。
+pub fn set_startup(enabled: bool) {
+    let cmd = if enabled { startup_command() } else { None };
+    write_startup(cmd.as_deref());
+}
+
+/// 启动时把 HKCU Run 对齐到当前 exe：部署目录按版本换，Run 里记的却是
+/// 上次点「应用」时的路径。返回是否真的改了注册表。
+pub fn sync_startup(enabled: bool) -> bool {
+    let want = if enabled {
+        match startup_command() {
+            Some(cmd) => Some(cmd),
+            None => return false,
+        }
     } else {
-        let _ = Command::new("reg")
-            .args([
-                "delete",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                "snip",
-                "/f",
-            ])
-            .status();
+        None
+    };
+    if startup_entry() == want {
+        return false;
     }
+    write_startup(want.as_deref());
+    true
 }
 
 #[cfg(test)]
@@ -719,6 +784,16 @@ mod tests {
         assert_eq!(Config::parse_ctl("abc\nshow", now), None);
         assert_eq!(Config::parse_ctl(&format!("{now}\n   "), now), None);
         assert_eq!(Config::parse_ctl("show", now), None);
+    }
+
+    /// Run 项存的是整条命令行，路径带空格时必须整体加引号，
+    /// 否则登录时会被拆成 `C:\Program` + `Files\snip.exe` 两个参数。
+    #[test]
+    fn startup_command_quotes_exe_path() {
+        assert_eq!(
+            quote_exe(std::path::Path::new(r"C:\Program Files\snip.exe")),
+            r#""C:\Program Files\snip.exe""#
+        );
     }
 
     /// 总开关关掉时，除了 0.1.x 就存在的四项偏好，其余功能必须全默认。
@@ -757,6 +832,25 @@ mod tests {
         // 老配置项必须照常生效
         assert_eq!(a.max_entries, 1000);
         assert_eq!(a.toggle_hotkey, "Alt+V");
+    }
+
+    /// 图片记录默认开：面板里一条图都没有时，用户会当成缺陷，不会去设置里找开关。
+    /// 但 0.1.x 用户显式关掉过的要尊重，不能被默认值翻回来。
+    #[test]
+    fn images_are_recorded_by_default_even_with_master_switch_off() {
+        assert!(Settings::default().store_images);
+        let c = Config {
+            enabled: false,
+            conf: Settings::default(),
+        };
+        assert!(c.active().store_images);
+        let mut conf = Settings::default();
+        conf.store_images = false;
+        let c = Config {
+            enabled: false,
+            conf,
+        };
+        assert!(!c.active().store_images);
     }
 
     /// 0.1.x 的裸 Settings JSON（没有 enabled/conf 外壳）要能读进来。
