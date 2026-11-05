@@ -697,7 +697,7 @@ fn make_thumbnail(img: &arboard::ImageData, max: u32) -> Option<(u32, u32, Vec<u
             let sx0 = ((dx as f32 * w as f32) / tw as f32) as usize;
             let sy0 = ((dy as f32 * h as f32) / th as f32) as usize;
             let sx1 = ((((dx + 1) as f32 * w as f32) / tw as f32) as usize).max(sx0 + 1);
-            let sy1 = ((((dy + 1) as f32 * h as f32) / tw as f32) as usize).max(sy0 + 1);
+            let sy1 = ((((dy + 1) as f32 * h as f32) / th as f32) as usize).max(sy0 + 1);
             let mut r = 0u32;
             let mut g = 0u32;
             let mut b = 0u32;
@@ -1109,6 +1109,44 @@ mod tests {
         s.discard_files(&[img.clone()]);
         assert!(!bin.exists(), "作废后才真删");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// 竖图曾经把整个进程带走：`sy1` 除了 `tw`（宽）而不是 `th`（高），采样行号
+    /// 会冲出 `h`，`src[o]` 越界 panic；release 是 panic=abort，复制一张竖图
+    /// 就等于退出 snip。449x529 是 0.1.16 崩溃现场 img/247.bin 的真实尺寸
+    /// （950084 = w*h*4，栈里能读到同一个数）。
+    #[test]
+    fn portrait_thumbnail_stays_inside_the_source() {
+        for (w, h) in [(449usize, 529usize), (100, 101), (400, 1000)] {
+            // 每行一个灰度：源图底部是 255，缩略图最后一行必须接得近它——
+            // 既证明没越界，也证明最下面那段像素真被采样到了。
+            let mut bytes = vec![0u8; w * h * 4];
+            for y in 0..h {
+                let v = (y * 255 / (h - 1)) as u8;
+                for x in 0..w {
+                    let o = (y * w + x) * 4;
+                    bytes[o] = v;
+                    bytes[o + 3] = 255;
+                }
+            }
+            let img = arboard::ImageData {
+                width: w,
+                height: h,
+                bytes: Cow::Owned(bytes),
+            };
+            let (tw, th, out) = make_thumbnail(&img, 96).unwrap();
+            assert_eq!(out.len(), tw as usize * th as usize * 4);
+            assert!(tw as usize <= w && th as usize <= h);
+            let row = (th as usize - 1) * tw as usize;
+            let avg: u32 = (0..tw as usize)
+                .map(|x| out[(row + x) * 4] as u32)
+                .sum::<u32>()
+                / tw;
+            assert!(
+                avg > 200,
+                "{w}x{h}: 缩略图最后一行没采到源图底部（均值 {avg}）"
+            );
+        }
     }
 
     fn fake_image(w: usize, h: usize) -> arboard::ImageData<'static> {

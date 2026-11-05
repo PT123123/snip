@@ -220,3 +220,42 @@ PROBE 行带 `blocked=` 是自证——写方此刻自己试开一次，开不�
 因此 `Settings::default().store_images` 改为 `true`：面板没有图时用户只会当成缺陷，
 不会去「设置 → 捕获 → 存储图片」找开关；显式存成 `false` 的老配置仍按用户选择不记图。
 默认值由 `images_are_recorded_by_default_even_with_master_switch_off` 钉住。
+
+## 0.1.16 竖图崩溃：缩略图采样除错了宽
+
+0.1.16 装机 33 秒后常驻进程消失（PID 102504，WER `BEX64` / `0xc0000409` / 参数 `7`）。
+这次有完整证据链，结论不是「随机崩溃」，而是**复制一张竖图就会退出**：
+
+- 转储在 `%LOCALAPPDATA%\CrashDumps\snip.exe.102504.dmp`。异常地址反查 `/MAP` 落在
+  `__rustc::rust_panic`（0x1403e5c90 起），即一次 Rust panic 后的 fast-fail。
+- 手工解析 minidump 的故障线程栈：`Store::add_image+0xaa3` →
+  `core::panicking::panic_bounds_check+0x3e` → `grab_image+0x123`；栈里的
+  `core::panic::Location` 指向 [src/store.rs:710](src/store.rs#L710) 的 `r += src[o] as u32;`。
+- 崩溃前 `add_image` 已把 `img/247.bin` 写完：8 字节头 + 950084 字节 RGBA，
+  头里 `w=449 h=529`；panic 文本里的 len/index 也都是 950084。历史里没有 id 247 的条目，
+  也没有 `247_t.png`——正好停在写缩略图这一步。
+- 原代码 `sy1 = (((dy + 1) as f32 * h as f32) / tw as f32)` 除的是 **tw（宽）**，
+  应除 **th（高）**。竖图 `th > tw` 时 `sy1` 会冲到 `h` 以上，`sy0..sy1` 采到第 529 行
+  （`row = 529 * 449 * 4 = 950084`）就越界。方形（`tw == th`）和横图（`th < tw`）不触发，
+  所以 256×256、2416×1286 都正常，449×529 必崩。判据就是 **th > tw**，也就是所有竖图。
+- release 开的是 `panic=abort`，所以死的不是一个捕获线程，而是整个 snip 进程。
+
+修复在 [src/store.rs:700](src/store.rs#L700)：`/ tw as f32` → `/ th as f32`。
+门是 [src/store.rs:1119](src/store.rs#L1119) 的 `portrait_thumbnail_stays_inside_the_source`，
+用 449×529 / 100×101 / 400×1000 三档，除了「不崩」，还断言缩略图最后一行确实采到了
+源图底部的灰度（均值 > 200）——防止以后用「把 sy1 截断到 h」把越界掩盖成少采几行。
+Control 自证：把同一份源码拷到临时目录、只把那一个字符改回 `tw`，门当场红在
+`src\store.rs:710:26`，panic 文本 `index out of bounds: the len is 950084 but the index is 950084`
+与转储逐字一致；主树 106 条测试通过（7 ignored）。
+
+现状：修复已随 **0.1.17** 装机（`C:\workshop\snip-0.1.17\snip.exe`，PID 92304，
+`FileVersion=0.1.17.0`）。端到端复验不是只跑单测：另起 PowerShell 用原生
+`SetClipboardData("PNG")` 只放裸 PNG，按崩溃现场同尺寸 449×529 复制，
+常驻把它收成第 262 条（`img/262.bin` 950092 字节 = 8 + 449×529×4，缩略图也落盘），
+随后再复制 50×2000、300×301 两张竖图，各进一条，进程始终 `Responding=True`、WER=0。
+另外给 `snip.exe` 配了 HKCU `LocalDumps`（full dump，落 `%TEMP%\snip-dumps`），
+下次再崩可以直接拿调用栈，不必再靠 `/MAP` 反推偏移。
+
+发版门的顺序仍是**先停常驻、再跑 `just clip-image`**：常驻在跑时，捕获线程每 250ms
+开一次剪贴板，会掺进 `busy-*` 臂的占用窗，第一次整轮就红在 `busy-native` 上；
+停掉常驻后同一份二进制 11 臂全绿（busy-native 的 `blocked=true wrote=true` 齐全）。
