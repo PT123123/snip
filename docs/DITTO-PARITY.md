@@ -335,6 +335,60 @@ Ctrl+单击多选序列贴出来对不对、F2 编辑、托盘列出 N 条。这
   服务端资产 / `target\release\snip.exe` / `target\release-asset\snip-0.1.15.exe` / `C:\workshop\snip-0.1.15\snip.exe`
   **四处同一个数**。（上一轮那条直接 curl 下载 URL 的读法在本机代理下超时，不算证据；走 `gh` 的 API 通道。）
 
+### 0.1.16（2026-11-06 发版）：图片默认就记进历史，自启项跟着部署目录走
+
+起因还是那句话，但这次读数指向设置而不是写入链：`%APPDATA%\snip\settings.json` 里
+`store_images=false`，历史 **216 条 / `is_image` 0 条**，捕获线程在 `s.store_images` 判断处
+根本没进图片分支——0.1.15 修的是「选中图片后粘出去」，两件事不是一个方向。打开开关后用
+另一个 PowerShell 进程原生 `SetClipboardData` 只发裸 PNG 复制 256×256 图，2 秒后历史
+**221 条 / 图片 5 条**（重启时剪贴板里原有的两张被补抓，`source` 读作 `zcode` / `screencapture` /
+`quire-gpui`），`img/<id>.bin` 与 `<id>_t.png` 都在盘上。
+
+- `Settings::default().store_images` 改为 `true`；显式存成 `false` 的老配置仍按用户选择不记图，
+  单测 `images_are_recorded_by_default_even_with_master_switch_off` 同时钉住这两边。
+- 出图基线的 `default` 档显式 `base.store_images = false`：图片行版式仍由 `img_on` 单独拍，
+  否则默认值一动 21 张图的布局基线全变。
+- 同一版还含另一件事：HKCU Run 从调用 `reg.exe` 改成 `RegGetValueW` / `RegSetKeyValueW`，
+  常驻每次启动把自启项对齐到当前 exe；装机到 `snip-0.1.16` 后回读 Run 值已经是新路径。
+- 门：`cargo test --release` **105 passed / 0 failed / 7 ignored**；像素门 **21 张图 / 196 组断言
+  GATE=PASS**；`just clip-image` **十一臂 GATE=PASS**；`live_smoke -NoBlur` →
+  `RESULT pid=26460 panel=17761956 alive=True staysOpen=True closedByHide=True reopens=True
+  history=True wer=0` → **GATE=PASS**、`CLEANED pid=26460`。
+- **一次旧产物假红**：只跑了 `cargo test --release` 就去 `just shots`，用的是上一轮的
+  `target/release/snip.exe`（测试只刷 `deps/snip-*.exe`，不动主二进制）。那一轮每档都报
+  `row_h=44`、像素门在正文宽度上红了一片；`just build` 重新出包再出图，`row_h=26`、
+  **GATE=PASS**。出图/像素门前必须先确认 exe 时间戳和版本号，这条和 0.1.15 记的
+  「只改测试代码也会换产物哈希」是同一类坑。
+
+### 0.1.16 发版链（2026-11-06 00:45 起，每一环都从服务端/进程表读回）
+
+- 版本号只有一处：`Cargo.toml` 的 `version` 0.1.15 → 0.1.16（`Cargo.lock` 未跟踪，界面与托盘读
+  `env!("CARGO_PKG_VERSION")`）。
+- 跑门前先让旧常驻优雅退场：给 `Local\snip.resident.exit` 发一次 `SetEvent`（PID 101800 退出、
+  历史落盘），这样 `clip-image` 写进剪贴板的测试图不会污染真实历史。
+- 出包：`just build` 落 `target\release\snip.exe`，**10 166 272 字节**、sha256
+  `0c5c175b552bec5011f852b936f6918e70d1bac6e2f1906e8e2d9272b40c65f3`。
+- 装机：`just deploy-workshop` 拷进 `C:\workshop\snip-0.1.16\`，与 target 那份逐字节相同。
+- 常驻：`just resident` → PID **102504**、`Path=C:\workshop\snip-0.1.16\snip.exe`、
+  `FileVersion=0.1.16.0`、`ProductVersion=0.1.16.0`、`SNIP_COUNT=1`、
+  `WS 24.5MB / priv 4.9MB / cpu=0.344`、WER **0 行**。
+- 自启项回读：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\snip` =
+  `"C:\workshop\snip-0.1.16\snip.exe"`（启动时自动对齐，没有再点设置里的「应用」）。
+- 历史没丢：`history.json` **221 条 / 图片 5 条**，mtime 00:57:12 是常驻启动落盘；
+  最上面一条是 `图片 256x256`、`source=zcode`，即本次端到端复制的那张。
+- 隐私四层（提交前）：staged diff（6 个文件、+171/−49）、工作树、提交说明、`git log origin/main`
+  已公开历史各扫本机用户目录路径 / 邮箱 / QQ / 长数字 / token 字样——**命中数 0**；
+  author/committer 都是那枚 noreply。
+- 提交：`5d1a37ac61d0bad19d9a72c30757c89aac385fd5`；`git push origin main` = `836dc8f..5d1a37a`；
+  附注 tag `v0.1.16` 对象 `50153a69f5ef9cb1b6556a52f97742badaec7fc2`（`git cat-file -t` = `tag`）。
+  服务端读回：`refs/heads/main` = 5d1a37a、`refs/tags/v0.1.16` = 50153a69。
+- release：<https://github.com/PT123123/snip/releases/tag/v0.1.16> 服务端读回
+  `name=snip 0.1.16 — 图片默认就记进历史 isDraft=false isPrerelease=false target_commitish=main`；
+  资产 `snip-0.1.16.exe`（`id=714126864`）**size=10 166 272、state=uploaded、
+  digest=sha256:0c5c175b…65f3**。`gh release download v0.1.16` 把字节从服务端拉回来重哈希：
+  服务端资产 / `target\release\snip.exe` / `target\release-asset\snip-0.1.16.exe` /
+  `C:\workshop\snip-0.1.16\snip.exe` **四处同一个数**。
+
 ### 0.1.14（2026-10-25 发版）：把旗子挪到窄面板 / 米色底 / 光标行 / 200 宽上，量出一处真缺陷
 
 出图 17 → **19 档**（`marks_narrow` = 316 宽 + 三面旗，`marks_light` = 暖沙 + 旗子），像素门
